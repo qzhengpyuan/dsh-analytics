@@ -1,7 +1,7 @@
 # 这个插件能干什么、不能干什么
 
 > 一句话：**自带一份 GNU PSPP 引擎的 SPSS 式统计工作台，装在 DeepSeek Harness 的右侧栏里；面板点得到的过程，对话里的模型也能用工具对同一份数据做一遍。**
-> 细节（每个过程的表长什么样、字段含义、实现日期）在 [FEATURES.md](FEATURES.md)；逐版过程在 [CHANGELOG.md](CHANGELOG.md)；引擎缺什么、原文怎么说在 FEATURES 第 13 节。
+> 细节（每个过程的表长什么样、字段含义、实现日期）在 [FEATURES.md](FEATURES.md)；逐版过程见 [Releases](https://github.com/qzhengpyuan/dsh-analytics/releases)；引擎缺什么、原文怎么说在 FEATURES 第 13 节。
 
 ## 1. 装在哪、怎么装
 
