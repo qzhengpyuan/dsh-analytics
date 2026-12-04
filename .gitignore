@@ -15,3 +15,13 @@ docs/plan-*.md
 pspp.html
 src*/pspp.html
 SHA256SUMS-0.*
+
+# 内部文档不随仓库公开
+PLAN.md
+HANDOFF.md
+ROADMAP.md
+AGENTS.md
+HISTORY.md
+CLAUDE.md
+GEMINI.md
+.cursorrules

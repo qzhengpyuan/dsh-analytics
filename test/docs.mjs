@@ -17,7 +17,7 @@ const check = (name, body) => {
   }
 }
 
-const DOCS = ['README.md', 'docs/FEATURES.md', 'docs/PLAN.md', 'docs/SCOPE.md', 'docs/HANDOFF.md', 'docs/ROADMAP.md', 'docs/CHANGELOG.md']
+const DOCS = ['README.md', 'docs/FEATURES.md', 'docs/SCOPE.md', 'docs/CHANGELOG.md']
 const read = (name) => readFileSync(join(root, name), 'utf8')
 
 // 文档反复出现的漂移是「版本戳过期」与「链接指到不存在的文件」两类：前者
@@ -51,12 +51,6 @@ check('the changelog opens with the version that is being shipped', () => {
   const first = read('docs/CHANGELOG.md').match(/^##\s*([0-9]+\.[0-9]+\.[0-9]+)/)
   assert.ok(first, 'CHANGELOG.md must start with a version heading')
   assert.equal(first[1], version, `CHANGELOG starts at ${first[1]}, package.json says ${version}`)
-})
-
-check('PLAN keeps its five sections in order', () => {
-  const text = read('docs/PLAN.md')
-  const heads = [...text.matchAll(/^##\s+(\d)\./gm)].map((match) => Number(match[1]))
-  assert.deepEqual(heads, [0, 1, 2, 3, 4, 5], `PLAN sections: ${heads.join(',')}`)
 })
 
 check('SCOPE names the three things a reader asks first', () => {

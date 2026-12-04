@@ -166,7 +166,7 @@ if (genderVar?.valueLabels?.F !== labelPair.F || genderVar?.valueLabels?.M !== l
 }
 console.log('value labels ok:', JSON.stringify(genderVar.valueLabels))
 
-// 逐列强制「字符串」时宽度推断必须走 A 格式分支（PLAN §3.3 最后一条，批 0.58.0
+// 逐列强制「字符串」时宽度推断必须走 A 格式分支（批 0.58.0
 // 的遗留）：一列工号看起来是数字（0001234567，Number() 也认），用户要求当字符串，
 // 宽度要按最长值取 10，不是默认的 8；引擎拿到 A10 之后原样存回来，前导 0 不许掉。
 // 反过来短值列不能窄于 A8（PSPP 的最小字符串宽度），两边都在真引擎上验一次。

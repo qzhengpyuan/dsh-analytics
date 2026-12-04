@@ -1,5 +1,5 @@
 /**
- * 真浏览器端到端用例（PLAN §3.1）。
+ * 真浏览器端到端用例。
  *
  * `test/client.mjs` runs the panel in jsdom: it proves which requests go out and
  * which strings are on screen, but nothing about layout. The 0.30.0 「菜单点不开」
