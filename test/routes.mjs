@@ -919,6 +919,12 @@ r = await call('POST', `${base}/api/reportBook`, { sessionId: sid, path: join(ho
 console.log('report book refuses a stale id', r.code, /不在输出树|刷新面板/.test(String(r.json().error)))
 r = await call('POST', `${base}/api/reportBook`, { sessionId: sid, path: join(home, 'book.docx'), items: [] })
 console.log('report book refuses an empty selection', r.code, /勾选/.test(String(r.json().error)))
+r = await call('POST', `${base}/api/tableEdit`, {
+  sessionId: sid, id: bookItem.id, edits: { headers: ['改后表头'], widths: [120, 80], footnote: '改后注', caption: '改后标题' },
+})
+console.log('table edit route', r.code, r.json().result?.item?.table?.edits?.caption === '改后标题', r.json().state?.items?.some((item) => item.id === bookItem.id && item.table?.edits?.footnote === '改后注'))
+r = await call('POST', `${base}/api/tableEdit`, { sessionId: sid, id: bookItem.id, edits: null })
+console.log('table edit reset', r.code, !r.json().state?.items?.find((item) => item.id === bookItem.id)?.table?.edits)
 
 // syntax files come back byte for byte
 const spsOut = join(home, 'saved', 'work.sps')

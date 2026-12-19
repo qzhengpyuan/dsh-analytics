@@ -4,7 +4,7 @@ import { inflateRawSync } from 'node:zlib'
 import assert from 'node:assert'
 
 import { buildZip, xmlEscape } from '../lib/zip.js'
-import { buildDocx, buildReportDocx, buildReportHtml, buildXlsx, cellRuns, clipMatrix, describeSources, escapeSheetName, formulaMap, imageExtent, pairCharts, pngSize, readableTime, sheetName, sheetXml, tableXml } from '../lib/office.js'
+import { applyTableEdits, buildDocx, buildReportDocx, buildReportHtml, buildXlsx, cellRuns, clipMatrix, describeSources, escapeSheetName, formulaMap, imageExtent, normalizeTableEdits, pairCharts, pngSize, readableTime, sheetName, sheetXml, tableXml } from '../lib/office.js'
 
 let checks = 0
 const failures = []
@@ -1166,6 +1166,32 @@ await check('the HTML report embeds every figure, and says so when one is missin
   const bare = buildReportHtml({ title: 'R', items })
   assert.match(bare, /图表缺失/, 'a missing figure is reported by name')
   assert.doesNotMatch(bare, /<img src="\/(?:analytics|api)\//, 'and it does not fall back to a broken link')
+})
+
+await check('table edits reach Word, Excel and both report formats', () => {
+  assert.equal(normalizeTableEdits({ headers: [''], widths: [0], footnote: '  ', caption: '' }), null)
+  const edits = normalizeTableEdits({ headers: ['EditedHeader', ''], widths: [300, 120], footnote: 'Edited note', caption: 'EditedCaption' })
+  assert.deepEqual(edits, { headers: ['EditedHeader', ''], widths: [300, 120], footnote: 'Edited note', caption: 'EditedCaption' })
+  assert.deepEqual(applyTableEdits([['OldHeader', 'N'], ['score', '60']], edits), [['EditedHeader', 'N'], ['score', '60']])
+  const item = { kind: 'table', table: { caption: 'Original', matrix: [['OldHeader', 'N'], ['score', '60']], edits } }
+  const docx = unzip(buildDocx({ title: 'Report', items: [item] }))['word/document.xml'].toString('utf8')
+  assert.match(docx, /EditedCaption/, 'the edited caption is the table caption')
+  assert.match(docx, /EditedHeader/, 'the edited header is written')
+  assert.match(docx, /Edited note/, 'the edited footnote follows the table')
+  assert.doesNotMatch(docx, /OldHeader/, 'the raw header is not left behind')
+  const sheet = unzip(buildXlsx({ items: [item] }))['xl/worksheets/sheet1.xml'].toString('utf8')
+  assert.match(sheet, /EditedHeader/, 'the sheet header follows the edit')
+  assert.match(sheet, /Edited note/, 'the sheet notes include the edited footnote')
+  assert.doesNotMatch(sheet, /OldHeader/, 'the raw sheet header is replaced')
+  const reportHtml = buildReportHtml({ title: 'Report', items: [item] })
+  assert.match(reportHtml, /EditedCaption/)
+  assert.match(reportHtml, /EditedHeader/)
+  assert.match(reportHtml, /Edited note/)
+  assert.doesNotMatch(reportHtml, /OldHeader/)
+  const reportDocx = unzip(buildReportDocx({ title: 'Report', items: [item] }))['word/document.xml'].toString('utf8')
+  assert.match(reportDocx, /EditedCaption/)
+  assert.match(reportDocx, /EditedHeader/)
+  assert.match(reportDocx, /Edited note/)
 })
 
 if (failures.length > 0) {

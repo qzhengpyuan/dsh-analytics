@@ -1,6 +1,6 @@
 # dsh-analytics 功能说明
 
-> 版本 0.122.2 · 引擎 GNU PSPP 2.1.3 · 更新记录见 [Releases](https://github.com/qzhengpyuan/dsh-analytics/releases)
+> 版本 0.122.2 · 引擎 GNU PSPP 2.1.3 · 更新记录见 [CHANGELOG.md](CHANGELOG.md)
 > 这是一个把 SPSS 风格的数据分析工作台装进 DeepSeek Harness（DSH）侧边栏的插件：
 > **界面自己画，统计计算全部交给内置的 PSPP 引擎**，同时把同一份数据暴露成 37 个 agent 工具，让模型能在对话里直接分析、转换、画图。这些工具不再是「装了插件就有」，而是挂在插件自带的「统计分析」Agent 预设里（见 §9）。
 
@@ -16,7 +16,7 @@
 | 项 | 说明 |
 | --- | --- |
 | 定位 | DSH 插件，不是"连接本机 SPSS"的桥；PSPP 二进制随插件打包，机器上不装 PSPP 也能用 |
-| 界面 | 三个入口，同一个工作台：① **左侧「全局面板」列表里的一行「统计分析」**（0.50.0，和「免费搜索」「SSH」并排，点它就在中间栏打开，不依赖右栏/底栏是否展开）② 右侧栏（dsh-better-sidebar）一个 `统计分析` 页签 ③ 底部工作台的真标签页。SPSS 风格菜单栏 + 工具条 + 四视图 |
+| 界面 | 两个入口，同一个工作台：① **左侧「全局面板」列表里的一行「统计分析」**（0.50.0，和「免费搜索」「SSH」并排，点它就在中间栏打开）② 官方右侧栏（`ctx.sidebarRightTabs`）的 `统计分析` 页签与文件资源页签。SPSS 风格菜单栏 + 工具条 + 四视图 |
 | 计算 | 每次操作生成一段 PSPP 语法，交给引擎跑；输出解析成「表格矩阵 + 图表文件」 |
 | 双入口 | ① 人在面板里点菜单/对话框；② 模型在对话里调 `pspp_*` 工具。**两者共用同一组 `Workspace` 方法**，所以面板里看到的和 agent 算出来的永远是同一份状态 |
 | 数据落点 | `~/.dsh/analytics/<sessionId>/`，工作文件 `work.sav`，每次运行为 `runs/<n>/`（含 `run.sps`、图表 SVG 等） |
@@ -142,9 +142,9 @@
 
 SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多份数据集，各走各的工作区」：
 
-- **每个标签页一份数据**。面板在底部工作台时，第二个文件走 `ctx.betterSidebar.openTab()` 开成新标签页；在右侧栏（只有一格）时开成面板内的文档标签。新标签页的会话 id 是 `<会话>~<n>`，宿主侧是一个独立工作区——数据、输出、撤销栈、`runs/` 目录都不共享（`runs/<n>-<工作区后缀>`，0.28.2 起）。
+- **每个标签页一份数据**。右侧栏里打开第二个文件时走官方 `ctx.sidebarRight.openResource()` 开成新的文件资源页签（页签类型 `multiple`）；左侧全局面板与右侧栏主工作台仍在面板内用文档标签条切换数据集，新文档 id 是 `<会话>~<n>`。文件资源页签的宿主工作区 id 是 `file-<8 位十六进制>`（会话与路径的哈希），与主工作区、其他文件都不共享数据、输出、撤销栈与 `runs/` 目录。
 - **工具跟着你看的那一页走**。面板每次切标签页都 `POST api/active`，`pspp_*` 工具因此作用在当前这一页的数据上，不会在你看 B 文件时改了 A 文件的表。
-- **标签页带文件名**（0.31.1）：加载完一份数据后，底部工作台的标签页标题从「PSPP」改成数据集名（`renameDocTab`，只在 `<会话>~<n>` 这类派生页生效，主面板保持「统计分析」）。四个全叫 PSPP 的标签页，是改错数据最省事的方式。
+- **标签页带文件名**：文件资源页签的标题取地址里的文件名（`definition.title(address)`），打开后标题槽位优先显示 `params.title`（导入向导或拖入时给的名字）；左侧全局面板与主工作台保持「统计分析」。四个全叫统计分析/PSPP 的标签页，是改错数据最省事的方式。
 - 关掉某个标签页只关它自己的数据集（`api/close`），别的页不受影响。
 
 ### 2.1.2 导出的体积上限（0.31.0）
@@ -182,9 +182,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 | 导出输出为 Excel（.xlsx）… | 每张表一个工作表（表名取表格标题，重名自动加序号，最长 31 字符），标题合并首行，纯数字单元格写成数值型（可在 Excel 里直接求和/作图）；**表内自洽量写成真公式**（频率表百分比 = 计数/合计、Valid Percent = 计数/有效合计、Cumulative Percent 逐行累加、合计行 = SUM；交叉表行/列合计 = SUM；交叉表的 `Chi-Square Tests` 表按行标签（Pearson / Likelihood Ratio / Continuity / Linear-by-Linear）写 `_xlfn.CHISQ.DIST.RT(Value, df)`，Fisher 精确检验与个案数行跳过；t 检验 `Sig. (2-tailed)` = `_xlfn.T.DIST.2T(ABS(t), df)`、卡方检验 `Asymp. Sig.` = `_xlfn.CHISQ.DIST.RT(χ², df)`（Excel 2010 之后的函数必须带 `_xlfn.` 前缀，否则真 Excel 报 `#NAME?`）；Logistic 系数表 Wald = (B/S.E.)²、Sig. = CHISQ.DIST.RT(Wald,1)、Exp(B) = EXP(B)、区间 = EXP(B ± 1.96·S.E.)；ANOVA 的 F 检验 = `_xlfn.F.DIST.RT(F, df1, df2)`（df1 取 Regression 行、df2 取 Residual 行，同表内即可算）；回归系数表的 Sig. 因 df 不在本表，按标题里的因变量名找到同批输出的 `ANOVA (x)` 工作表，取 Residual 行的 df 写成跨表引用 `_xlfn.T.DIST.2T(ABS(t),'ANOVA (x)'!C4)`，表名含空格/括号/引号时按 Excel 规则加单引号并双写内部引号，找不到对应 ANOVA 表就退回数值），相关表（`CORRELATIONS`）的 `Sig. (2-tailed)` 按 `t = r·√((N-2)/(1-r²))` 写成 `_xlfn.T.DIST.2T(ABS(<r>*SQRT((<N>-2)/(1-<r>^2))),<N>-2)`（r 与 N 就在同一列，对角线 r=1 无 Sig. 不写）；非参数检验的 `Test Statistics` 是竖排（统计量/df/Asymp. Sig. 各占一行），卡方类写 `_xlfn.CHISQ.DIST.RT(χ², df)`，Wilcoxon/ Mann-Whitney 的 Z 写 `2*(1-_xlfn.NORM.S.DIST(ABS(Z),TRUE))`，只有 `Asymp. Sig.` 没印统计量的（二项、游程、K-S）不写；Model Summary 的 R、R Square、Adjusted R Square 按 `1 - SSres/SStot`、`SQRT(...)`、`1-(1-R²)(n-1)/(n-p-1)` 写跨表公式，n-1 与 n-p-1 直接取 ANOVA 表的两个 df；每个公式带打印值作为缓存结果，改输入单元格才重算；均数、标准差无法从表内重算，仍是数值，需要重算时勾选「附带原始数据页」附一张隐藏的个案表；每张表的标题栏还有「单独导出…」，只把这一张表写进 .docx/.xlsx（文件名后缀决定格式，请求里带该表的 id；指定的表已经不在了会直接报错，不会退化成导出全部）；每个图条目的标题栏也有同样的「单独导出…」（导出范围只含这张图：Word 是一条内嵌图片段落、不包空表，Excel 里图占独立工作表并锚在 A1），agent 侧用 `pspp_export_office` 的 `items` 传条目 id，表格与图表都认；导出对话框的「写入 Excel 公式」勾选（默认开）可以关掉全部公式，得到纯数字表格；「附带原始数据页」（默认关）会把当前个案写成一张 `state="hidden"` 的工作表附在末尾（表头是变量名，最多 2 万行；缺失值那一格整格不写，所以 `COUNTA` 数出来的有效值个数与表里的 N 一致），报告里没打印的量可以用 `AVERAGE`/`STDEV.S` 自己算，含敏感数据时不要勾；图表以 `oneCellAnchor` 锚定在表格首格，表格上方预留空行/行高，图片不会压住数据；配对规则同 Word，配对不上的图单独进「图表」工作表；同一张图在两种文件里尺寸一致（像素 ÷ 96 dpi，封顶 14 cm）；表注写在矩阵下方并跨列合并 |
 | 导出表格为 CSV… | 只导表格，不含图 |
 
-**在「文件」面板里直接打开（file viewer）**：注册了一个 better-sidebar 文件查看器 `analytics:data`，扩展名 = `.sav .por .sys .dta`。在左侧「文件」树里点这类文件时，better-sidebar 会为它开一个自己的标签页——这个标签页**只做转交**：把路径交给统计分析面板、把面板切到前台，然后 60 ms 后自己关掉。所以文件最终是作为**面板内的一份文档**打开的（文档标签条上多一个「文件名」），不会在侧栏里多出一个同名标签，也不会和面板抢同一个位置。同一份文件重复点会打开新的文档；面板里已经有的数据集不受影响。
-
-面板内的文档各有独立工作区：主文档用会话 id，后续文档用 `<sessionId>~<n>`，查看器转交的这份用 `file-<8 位十六进制>`（路径哈希，所以重新点同一个文件能拿回原来的数据集）。工作区已有数据集时只恢复、不重开，改过没保存的数据不会被磁盘上的原文件覆盖。
+**在「文件」面板里直接打开（file resource）**：右侧栏页签类型注册了文件资源模式 `*.sav *.por *.sys *.dta`，优先级 `extension`，并用 `canOpen` 只接受这些扩展名。在左侧「文件」树里点这类文件时，DSH 的文件资源地址（`dsh-resource://file/session/<会话>/<路径>` 或 `absolute/`）由本插件认领，直接在该会话的右侧栏打开一个统计分析页签，正文读取地址里的路径并在独立工作区 `file-<hash>` 里加载；不再有中转标签页，也不会转交给别的面板。同一份文件重复打开会命中同一个资源页签并重新聚焦。工作区已有数据集时只恢复、不重开，改过没保存的数据不会被磁盘上的原文件覆盖。
 
 `csv` / `xlsx` / `ods` / `txt` **故意不接管**：这类文件用户经常只想当文本或表格看一眼，抢过来会让人没法用别的查看器；想导入分析时，面板自己的「打开数据…」和拖放都支持它们。要改接管名单，改 `client.js` 里的 `DATA_VIEWER_EXTS` 即可（后续会做成插件设置项）。
 
@@ -239,7 +237,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 - **工作区恢复规则**：只有 `dataset.json` 里记着真实磁盘文件的工作区才会在下次打开面板时恢复；拖入的副本不恢复（免得凭空冒出一份你没打开过的文件）。
 - **文件对话框**：打开/另存为从**当前会话的工作目录**起步（取自侧边栏的会话服务），不是 dsh 服务进程的 cwd。
 - **缓存目录**：`~/.dsh/analytics/<sessionId>/`（每份数据一份 `work.sav`、输出 `runs/`、拖入副本 `uploads/`）。**目前不会自动清理**：删除 DSH 会话不会删除这里，需要手动删目录。
-- 多开只在**底部工作台**成立；右侧边栏的原生 surface 对工具类标签是「一种只留一个」，第二次打开会顶掉前一个。这是 dsh-better-sidebar 的能力边界，不是本插件的行为。
+- 关闭一个文件资源页签会调用 `api/close` 释放它自己的 `file-<hash>` 工作区；页面类型的「统计分析」页签关闭时不释放主工作区。
 
 ## 3.3 视图（显示开关，0.33.0）
 
@@ -462,11 +460,11 @@ SVG 尺寸 560×360，字体 Noto Sans CJK SC，中文标签正常。图表文�
 
 ---
 
-## 9. 对话里怎么用（47 个 agent 工具，由「统计分析」预设挂载）
+## 9. 对话里怎么用（48 个 agent 工具，由「统计分析」预设挂载）
 
-**作用域**：工具注册在预设半 `dsh-analytics/tools` 里，插件自带的 bundle patch 声明了 Agent 预设 `preset-analytics`（显示名「统计分析」，`plugins` = 一段 persona + 这个工具插件）。只有选中该预设的会话才看得到 23 个工具；用别的预设的会话一条也看不到。宿主半 `index.js` 用 `ctx.provide('analytics', {registry, engine, config, version})` 把工作区注册成服务，预设半 `ctx.get('analytics')` 取同一个 registry —— 两半如果各建一个 registry，面板和对话就会各看一份长得一样的数据。缺宿主半时预设半直接抛「dsh-analytics 的工具需要宿主半（dsh-analytics）先加载」，而不是静默注册 0 个工具。
+**作用域**：工具注册在预设半 `dsh-analytics/tools` 里，插件自带的 bundle patch 声明了 Agent 预设 `preset-analytics`（显示名「统计分析」，`plugins` = 一段 persona + 这个工具插件）。只有选中该预设的会话才看得到 48 个工具；用别的预设的会话一条也看不到。宿主半 `index.js` 用 `ctx.provide('analytics', {registry, engine, config, version})` 把工作区注册成服务，预设半 `ctx.get('analytics')` 取同一个 registry —— 两半如果各建一个 registry，面板和对话就会各看一份长得一样的数据。缺宿主半时预设半直接抛「dsh-analytics 的工具需要宿主半（dsh-analytics）先加载」，而不是静默注册 0 个工具。
 
-**面板怎么知道自己在哪个预设下**（0.47.0）：侧栏页签是客户端全局注册的，和预设无关，所以面板会读宿主的会话投影（`ctx.get('sessions')` 拿到客户端服务后取 `list.getSnapshot().byId[sessionId].projectionValues.agentPreset`，取不到再退 `manager.projectionValues(sessionId)`；读取走 `ctx.get`，因为插件没有 inject `sessions`，直接用 `ctx.sessions` 在 cordis 里会抛 `cannot get property "sessions" without inject`。注意 `ClientSessions` 自己**没有** `projectionValues` 方法，这是 0.47.1 修的洞）。当前会话不是「统计分析」预设时，页签条上方出现一条可关掉（记忆在浏览器 `localStorage`）的提示，说明智能体看不到 `pspp_*` 工具、但面板本身仍能直接操作数据、新建会话选「统计分析」即可同时启用；同时 better-sidebar 的「+」菜单里这一行会置灰。读不到投影（旧宿主）一律当作「未知」，什么都不变。**注意入口本身无法按会话消失**：better-sidebar 的注册表是全局 Map，`available` 只决定「+」菜单置灰、`hidden` 是注册期静态值、`isTabEnabled` 只读全局 Side card 设置。
+**面板怎么知道自己在哪个预设下**（0.47.0）：侧栏页签是客户端全局注册的，和预设无关，所以面板会读宿主的会话投影（`ctx.get('sessions')` 拿到客户端服务后取 `list.getSnapshot().byId[sessionId].projectionValues.agentPreset`，取不到再退 `manager.projectionValues(sessionId)`；读取走 `ctx.get`，因为插件没有 inject `sessions`，直接用 `ctx.sessions` 在 cordis 里会抛 `cannot get property "sessions" without inject`。注意 `ClientSessions` 自己**没有** `projectionValues` 方法，这是 0.47.1 修的洞）。当前会话不是「统计分析」预设时，页签条上方出现一条可关掉（记忆在浏览器 `localStorage`）的提示，说明智能体看不到 `pspp_*` 工具、但面板本身仍能直接操作数据、新建会话选「统计分析」即可同时启用。读不到投影（旧宿主）一律当作「未知」，什么都不变。**注意入口本身无法按会话消失**：官方右侧栏的页签类型注册是全局的，引导入口不会因预设隐藏。
 
 模型在对话中通过以下工具操作**同一个工作区**，用户不用打开面板也能完成分析；面板每 3 秒轮询一次 `api/heartbeat`（只回几百字节的签名），签名变了才拉完整状态，agent 的改动会在面板里出现并弹「PSPP 有新输出」。
 
@@ -486,6 +484,7 @@ SVG 尺寸 560×360，字体 Noto Sans CJK SC，中文标签正常。图表文�
 | `pspp_export_document` | 输出转 PDF/ODT | `path`、`syntax`（可选，只放只读过程） |
 | `pspp_export_office` | 输出转 Word/Excel（`.docx` 带图表，`.xlsx` 每表一页，自洽量写成公式） | `path`、`scope`（`last` 只导最新一批条目）、`formulas`（默认 true，false 只写数值）、`dataSheet`（默认 false，true 附加隐藏的原始个案页） |
 | `pspp_export_chart` | 图表导出 PNG/SVG | `path`、`runId` 或 `url`、`scale` |
+| `pspp_report_book` | 勾选的表与图汇编成报告册（封面/目录/表图编号/表格排版修改） | `path`（`.docx`/`.html`）、`items`、`title`、`subtitle` |
 | `pspp_export` | 数据集导 CSV | `path` |
 | `pspp_publication_table` | 表 1 / 表 2（期刊格式） | `kind`（baseline/compare）、`group`、`variables`、`continuous`（mean/median） |
 | `pspp_pairwise` | 两两比较（Welch t，默认 Bonferroni） | `group`、`variables`、`adjust`、`layout`（rows/matrix） |
@@ -576,7 +575,7 @@ CSV 导入规则：自动识别表头；列名里非法字符替换成 `_`、数
 - `lib/engine.js` 按平台选目录、按平台设动态库变量（Linux `LD_LIBRARY_PATH`、macOS `DYLD_LIBRARY_PATH`、Windows `PATH`）；找不到本平台引擎时 `pspp_status` 会给出 `hint`，按提示跑 `npm run engine:fetch` 即可从 Release 取回。
 - **五个平台的引擎由 CI 产出**（`.github/workflows/build-engine.yml`，标签 `engine-v*`）：`engine-linux-x64`（10.2 MB）、`engine-linux-arm64`（9.7 MB）、`engine-darwin-arm64`（8.6 MB）、`engine-darwin-x64`（8.9 MB）、`engine-win32-x64`（23.3 MB），已发布在 Release `engine-v1`。仓库里**只随包 `engine/linux-x64`**，其余平台用 `npm run engine:fetch` 下载。
 - 插件自身的 CI 是 `.github/workflows/test.yml`（Node 20/22/24 跑 `node --check` + 纯函数测试；需要引擎的 `smoke`/`routes`/`flow`/`tools` 在 Linux 与 win32-x64/darwin-arm64 三平台各跑一遍）；**改插件 JS 不触发引擎重编**，引擎只在换 PSPP 版本/依赖基线/新平台时重编。
-- 运行时 npm **零依赖**；peer 只有 `@deepseek-ai/cordis ^4.0.5` 与 `dsh-better-sidebar ^0.28.0`（可选，没有它就没有侧栏页签）。
+- 运行时 npm **零依赖**，无 peerDependencies；右侧栏用 DSH 0.2.2-rc.1 起内置的官方接口，`dsh-better-sidebar` 已移除。
 
 ---
 
@@ -819,9 +818,9 @@ npm run bundle-engine   # 从系统 PSPP 重新打包 engine/<本机平台>/
 node scripts/bundle-engine.mjs --from-prefix out --platform linux-x64   # 从容器里编好的 prefix 导入
 ```
 
-- 测试：`npm test` 依次跑 67 个套件（纯函数、jsdom 面板、真引擎 smoke/routes/flow/poll、设置存储、路径白名单、预设挂载、缺失值、重复个案、异常个案、精确检验与风险差、分层卡方、多因子对比、引擎崩溃文案），全绿时共 988 条 ok 断言（Linux 与 Windows 相同；含装了 poppler 才跑的 1 条 pdf-notes —— 不装 poppler 是 987） —— `build` 覆盖每个对话框的语法构造与八种图表模型，`office` 覆盖 Word/Excel 的 XML 结构与公式映射，`tables`/`regression` 覆盖统计量与括号、`poll` 覆盖轮询签名与数据集指纹，`repro` 覆盖复现包（它 spawn 引擎，所以属于 engine job 而不是 pure tests）与 `engine` 覆盖引擎定位（平台目录优先、扁平回退、动态库变量分平台），`tools` 覆盖 47 个工具的 `execute()` 与输出渲染，`smoke` 里的 ONEWAY 用例覆盖「真引擎那张 `Multiple Comparisons (score)` 表上的两两比较注文」，`weight` 覆盖「上一轮 WEIGHT BY 被重放时注文怎么说」（真引擎跑通打开、分析、变换、图表、三种汇总表与五个导出工具，另有强制字符串列的 A 格式宽度往返），`preset` 覆盖「23 个工具只在预设半挂载、缺宿主半要抛错、bundle patch 仍带预设」，`update` 覆盖版本比较、缓存与「检查失败不等于已是最新」，`import` 覆盖导入向导（跳过行、列名/类型覆盖、缺失值标记、预览不动数据集），`redraw` 覆盖「每种图型都能按原类型重绘、几何型图拒绝换类型、拼版与未知类型各自的说法」，`charts` 覆盖副标题位置与删除、拼版单文档/顺序/像素尺寸与间隙、3× 导出的像素倍数，`apa` 覆盖 APA 写法（p / r / R² / α 不写前导 0、`p < .001`、t 带 df、方差分析给 η²、独立样本 t 给 d、认不出的过程进 `skipped` 不猜），`docs` 覆盖「文档链接不指向空文件、FEATURES 版本戳等于 package.json、SCOPE 回答三问」，`crash` 覆盖引擎缺陷 banner 的中文文案（Linux 139 与 Windows 3 同一条分支、不泄露 build_system、普通语法错误不被误判）。**退出码纪律（0.54.98 起）**：每个套件的失败必须让 `node test/x.mjs` 以非零退出码结束 —— `check()` 的 catch 里设 `process.exitCode = 1`，末尾再兜一次；`test/regression.mjs` 曾把这一句写在文件中部，导致其后一千多行的失败只打印不生效，Win10 用逐条 TAP 抓到。仓库级抽查法：对每个套件在最后一个 `check(` 块里插一条 `assert.ok(false)`，脚本 `rc` 必须非零（`test/zip.mjs` 是辅助模块、不打 `ok` 行，属预期例外）。全仓普查（0.54.99）结论：34 个套件注入 `throw` 后全部 `rc=1`（`update` 之后加入，同形），没有第二个 `regression` 那样的静默失败；但 `client`/`smoke`/`routes`/`exact`/`pdf-notes` 五个是**崩溃型**（失败时一条 `ok` 都不打，只吐堆栈），按「逐套件 `^ok` 表」比对版本时会把「断言红了」误读成「套件没跑」，做版本对照要按 `rc` 而不是 `^ok` 基数判断。失败行统一以 `FAIL ` 开头、后接用例名（0.56.2 起全部 29 个打失败行的套件同形：`FAIL  <用例名>` 或 `FAIL  <用例名>: <异常文案>`）；`pdf-notes` 在没装 `pdftotext` 的机器上永远 `exit 0` + 一行 skip，是唯一「本机不可证伪」的断言，只由 CI 的 `pdf-notes` job 覆盖。
+- 测试：`npm test` 依次跑 67 个套件（纯函数、jsdom 面板、真引擎 smoke/routes/flow/poll、设置存储、路径白名单、预设挂载、缺失值、重复个案、异常个案、精确检验与风险差、分层卡方、多因子对比、引擎崩溃文案），全绿时共 991 条 ok 断言（Linux 与 Windows 相同；含装了 poppler 才跑的 1 条 pdf-notes —— 不装 poppler 是 990） —— `build` 覆盖每个对话框的语法构造与八种图表模型，`office` 覆盖 Word/Excel 的 XML 结构与公式映射，`tables`/`regression` 覆盖统计量与括号、`poll` 覆盖轮询签名与数据集指纹，`repro` 覆盖复现包（它 spawn 引擎，所以属于 engine job 而不是 pure tests）与 `engine` 覆盖引擎定位（平台目录优先、扁平回退、动态库变量分平台），`tools` 覆盖 48 个工具的 `execute()` 与输出渲染，`smoke` 里的 ONEWAY 用例覆盖「真引擎那张 `Multiple Comparisons (score)` 表上的两两比较注文」，`weight` 覆盖「上一轮 WEIGHT BY 被重放时注文怎么说」（真引擎跑通打开、分析、变换、图表、三种汇总表与五个导出工具，另有强制字符串列的 A 格式宽度往返），`preset` 覆盖「48 个工具只在预设半挂载、缺宿主半要抛错、bundle patch 仍带预设」，`update` 覆盖版本比较、缓存与「检查失败不等于已是最新」，`import` 覆盖导入向导（跳过行、列名/类型覆盖、缺失值标记、预览不动数据集），`redraw` 覆盖「每种图型都能按原类型重绘、几何型图拒绝换类型、拼版与未知类型各自的说法」，`charts` 覆盖副标题位置与删除、拼版单文档/顺序/像素尺寸与间隙、3× 导出的像素倍数，`apa` 覆盖 APA 写法（p / r / R² / α 不写前导 0、`p < .001`、t 带 df、方差分析给 η²、独立样本 t 给 d、认不出的过程进 `skipped` 不猜），`docs` 覆盖「文档链接不指向空文件、FEATURES 版本戳等于 package.json、CHANGELOG 首段是被发的版本、PLAN 六节齐全、SCOPE 回答三问」，`crash` 覆盖引擎缺陷 banner 的中文文案（Linux 139 与 Windows 3 同一条分支、不泄露 build_system、普通语法错误不被误判）。**退出码纪律（0.54.98 起）**：每个套件的失败必须让 `node test/x.mjs` 以非零退出码结束 —— `check()` 的 catch 里设 `process.exitCode = 1`，末尾再兜一次；`test/regression.mjs` 曾把这一句写在文件中部，导致其后一千多行的失败只打印不生效，Win10 用逐条 TAP 抓到。仓库级抽查法：对每个套件在最后一个 `check(` 块里插一条 `assert.ok(false)`，脚本 `rc` 必须非零（`test/zip.mjs` 是辅助模块、不打 `ok` 行，属预期例外）。全仓普查（0.54.99）结论：34 个套件注入 `throw` 后全部 `rc=1`（`update` 之后加入，同形），没有第二个 `regression` 那样的静默失败；但 `client`/`smoke`/`routes`/`exact`/`pdf-notes` 五个是**崩溃型**（失败时一条 `ok` 都不打，只吐堆栈），按「逐套件 `^ok` 表」比对版本时会把「断言红了」误读成「套件没跑」，做版本对照要按 `rc` 而不是 `^ok` 基数判断。失败行统一以 `FAIL ` 开头、后接用例名（0.56.2 起全部 29 个打失败行的套件同形：`FAIL  <用例名>` 或 `FAIL  <用例名>: <异常文案>`）；`pdf-notes` 在没装 `pdftotext` 的机器上永远 `exit 0` + 一行 skip，是唯一「本机不可证伪」的断言，只由 CI 的 `pdf-notes` job 覆盖。
 - smoke：真实引擎跑一遍打开 → 分析 → 保存。
-- **真浏览器端到端（0.119.0 起，0.122.0 为 10 条）**：`npm run e2e` → `test/e2e.mjs`，10 条断言，自己起一个最小宿主（`node:http` 随机端口；页面依次加载 React 19 的四个 CJS 产物、真 `client.js` bundle 与一小段 harness；harness 提供假的 `betterSidebar`/`sidebarRight`、把插件 `apply(ctx)` 挂上、把 `registerTab` 登记的 `component` 渲染进 480 px 宽的 `#side`；`/analytics/*` 交给 `lib/routes.js` 的 handler），用真 Chromium 打开并截图。它断言的是 jsdom 判不了的东西：每个顶层菜单的弹层与子菜单必须完整落在侧栏内（480 px 与 380 px 两个宽度）、帮助 → 打开示例数据后输出里真出现 `Descriptive Statistics`/`Statistics`/`chart: `、描述… 对话框跑完多一张表、「方法建议…」点「运行」真跑一条建议（对话框关掉、输出多表）、「图形 → 条形图」真画一张 SVG（图元数 ≥ 10、属性里没有 `NaN`）、成册报告导出后用 `file://` 逐张查图 `naturalWidth > 0`（打印预览不缺图）、控制台不许有报错。**不进 `npm test`** —— Chromium 是 260 MB 的外部依赖，找不到就打印一行 skip 并 exit 0；CI 里是独立 job。
+- **真浏览器端到端（0.119.0 起，0.122.0 为 10 条）**：`npm run e2e` → `test/e2e.mjs`，10 条断言，自己起一个最小宿主（`node:http` 随机端口；页面依次加载 React 19 的四个 CJS 产物、真 `client.js` bundle 与一小段 harness；harness 提供假的 `sidebarRightTabs`/`sidebarRight` 与 `slots`、把插件 `apply(ctx)` 挂上、把官方页签正文 `component` 渲染进 480 px 宽的 `#side`；`/analytics/*` 交给 `lib/routes.js` 的 handler），用真 Chromium 打开并截图。它断言的是 jsdom 判不了的东西：每个顶层菜单的弹层与子菜单必须完整落在侧栏内（480 px 与 380 px 两个宽度）、帮助 → 打开示例数据后输出里真出现 `Descriptive Statistics`/`Statistics`/`chart: `、描述… 对话框跑完多一张表、「方法建议…」点「运行」真跑一条建议（对话框关掉、输出多表）、「图形 → 条形图」真画一张 SVG（图元数 ≥ 10、属性里没有 `NaN`）、成册报告导出后用 `file://` 逐张查图 `naturalWidth > 0`（打印预览不缺图）、控制台不许有报错。**不进 `npm test`** —— Chromium 是 260 MB 的外部依赖，找不到就打印一行 skip 并 exit 0；CI 里是独立 job。
 - routes：43 个 `api/*` 端点的 200/400 分支（含撤销/重做、查找/替换、格式转换、上传、工作表列表、偏相关、两两比较、表 1/表 2、多选题、会话回收、`api/heartbeat`、新增的 `api/settings`）。
 
 目录：
@@ -845,4 +844,4 @@ engine/           # PSPP 2.1.3 二进制，按平台分目录（不入 Git）
 
 ## 16. 一句话总结
 
-**面板里能点到的 SPSS 常见过程（分析菜单 65 个可点条目 + 8 个转换对话框 + 7 种图 + 图表编辑 + 导入导出 + 数据编辑）都在，统计由 PSPP 执行或由插件自算；对话里模型能用 47 个工具对同一份数据做同样的分析、变换和可视化。** 功效与样本量（0.108.0 由插件算，PSPP 不提供；0.117.0 补了面板对话框「分析 → 功效与样本量…」）。「帮助 → 跟着做一遍…」用内置示例数据把六步分析与数据体检串成一条路线（0.117.0）。缺的是 PSPP 2.1.3 自己没实现的那些（13.1 逐条列了引擎原文）：复杂生存模型（时依协变量）、混合/多变量模型、决策树、时间序列的 ARIMA/季节分解（平滑与序列图已在 0.80.0 由插件补上）、多重插补与复杂抽样（数据重构已在 0.33.0 由插件自己补上）（曲线估计 0.94.0、多维标度 0.95.0、一般对数线性 0.97.0、竞争风险 0.99.0、生命表 0.102.0、生存时间均值与百分位 0.103.0 已由插件补上）。
+**面板里能点到的 SPSS 常见过程（分析菜单 65 个可点条目 + 8 个转换对话框 + 7 种图 + 图表编辑 + 导入导出 + 数据编辑）都在，统计由 PSPP 执行或由插件自算；对话里模型能用 48 个工具对同一份数据做同样的分析、变换和可视化。** 功效与样本量（0.108.0 由插件算，PSPP 不提供；0.117.0 补了面板对话框「分析 → 功效与样本量…」）。「帮助 → 跟着做一遍…」用内置示例数据把六步分析与数据体检串成一条路线（0.117.0）。缺的是 PSPP 2.1.3 自己没实现的那些（13.1 逐条列了引擎原文）：复杂生存模型（时依协变量）、混合/多变量模型、决策树、时间序列的 ARIMA/季节分解（平滑与序列图已在 0.80.0 由插件补上）、多重插补与复杂抽样（数据重构已在 0.33.0 由插件自己补上）（曲线估计 0.94.0、多维标度 0.95.0、一般对数线性 0.97.0、竞争风险 0.99.0、生命表 0.102.0、生存时间均值与百分位 0.103.0 已由插件补上）。

@@ -16,12 +16,16 @@ pspp.html
 src*/pspp.html
 SHA256SUMS-0.*
 
-# 内部文档不随仓库公开
+# 维护文档与本地笔记：只留工作区，不进仓库（2026-12-05 仓库内容边界）
 PLAN.md
-HANDOFF.md
-ROADMAP.md
-AGENTS.md
 HISTORY.md
+AGENTS.md
+CHANGELOG.md
+RELEASE_NOTES.md
+ROADMAP.md
 CLAUDE.md
 GEMINI.md
 .cursorrules
+
+# 交接/维护文档不进仓库（本地保留）
+HANDOFF.md

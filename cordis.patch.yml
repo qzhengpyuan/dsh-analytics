@@ -4,12 +4,12 @@
 #   analytics        Host half. Owns the bundled PSPP engine, the per-session
 #                    workspace registry, the HTTP API under /analytics, and it
 #                    publishes that registry as the `analytics` service. The
-#                    Client half registers the SPSS-style tab through
-#                    dsh-better-sidebar, so the panel is available everywhere.
+#                    Client half registers the SPSS-style tab through the
+#                    official DSH right sidebar (ctx.sidebarRightTabs).
 #   preset-analytics Agent preset「统计分析」. Its plugin list carries the
 #                    preset-scoped mount `dsh-analytics/tools`, which registers
 #                    the `pspp_*` tools. A session that does not select this
-#                    preset never sees them, which is the whole point: 23 tool
+#                    preset never sees them, which is the whole point: 48 tool
 #                    definitions are not free context in a session about CSS.
 #
 # `include:<id>` addresses these rows. Ids were `analytics-pspp` before the

@@ -1,7 +1,7 @@
 // Variable reordering: the host reorders variables and every row's cells
 // together, so a column can never end up attached to the wrong variable.
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Workspace } from '../lib/workspace.js'
@@ -206,6 +206,25 @@ check('force reaches the working-file flush', async () => {
   // With force the truncation guard steps aside; what fails next is the engine
   // call, which is exactly what the escape hatch promises to reach.
   await assert.rejects(workspace.workSav({ force: true }), (error) => !/会把后面的个案丢掉/.test(error.message))
+})
+
+check('table edits persist with the output snapshot and come back on restart', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'persist-'))
+  const workspace = new Workspace({ id: 'persist', root, engine: { source: 'test', bin: null } })
+  workspace.dataset = { variables: [{ name: 'x', position: 1 }], rows: [[1]] }
+  workspace.appendItems([{ kind: 'table', id: 'table-1', runId: 7, title: 'T', table: { caption: 'C', matrix: [['a', 'b'], ['1', '2']] } }])
+  const saved = await workspace.updateTableEdits('table-1', { headers: ['A', 'B'], widths: [120, 80], footnote: 'note', caption: 'Cap' })
+  assert.deepEqual(saved.item.table.edits, { headers: ['A', 'B'], widths: [120, 80], footnote: 'note', caption: 'Cap' })
+  const snapshot = JSON.parse(readFileSync(join(workspace.dir, 'outputs.json'), 'utf8'))
+  assert.equal(snapshot.items[0].table.edits.caption, 'Cap', 'the edit is on disk, not only in memory')
+  const restarted = new Workspace({ id: 'persist', root })
+  await restarted.restoreOutputs()
+  await restarted.restoreRunSequence()
+  assert.equal(restarted.items.length, 1)
+  assert.deepEqual(restarted.items[0].table.edits.headers, ['A', 'B'])
+  assert.ok(restarted.seq >= 7, 'a new run must not reuse an id still present in the output')
+  await workspace.updateTableEdits('table-1', null)
+  assert.equal(workspace.items[0].table.edits, undefined, 'reset removes the edits')
 })
 
 await Promise.all(pending)

@@ -90,6 +90,21 @@ jobs:
           node test/poisson.mjs
           node test/wls.mjs
           node test/twosls.mjs
+          node test/charts.mjs
+          node test/office.mjs
+          node test/import.mjs
+          node test/poll.mjs
+          node test/settings.mjs
+          node test/i18n.mjs
+          node test/mva.mjs
+          node test/dupes.mjs
+          node test/outliers.mjs
+          node test/crash.mjs
+          node test/install.mjs
+          node test/paths.mjs
+          node test/preset.mjs
+          node test/update.mjs
+          node test/apa.mjs
 
       - name: client bundle (jsdom)
         run: node test/client.mjs
@@ -101,8 +116,8 @@ jobs:
       - name: package manifest (doctor)
         run: npx --yes dsh-plugin-toolkit@latest doctor .
 
-      # Mounting is skipped: the panel is a dsh-better-sidebar tab, and the
-      # toolkit's stub host has no betterSidebar service to register against.
+      # Mounting is skipped: the panel registers through the official right
+      # sidebar, and the toolkit's stub host has no sidebarRightTabs service.
       # test/client.mjs covers that half with a host that does have it.
       - name: package tarball (verify)
         run: npx --yes dsh-plugin-toolkit@latest verify . --no-mount

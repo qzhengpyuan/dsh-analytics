@@ -66,7 +66,7 @@ const open = () => call('pspp_open', { path: csv })
 
 await check('every tool declares parameters and an output renderer', () => {
   const names = tools.map((tool) => tool.name)
-  assert.equal(names.length, 47, names.join(' '))
+  assert.equal(names.length, 48, names.join(' '))
   for (const tool of tools) {
     assert.equal(tool.parameters?.type, 'object', `${tool.name} has no parameters schema`)
     assert.equal(typeof tool.output?.render, 'function', `${tool.name} has no renderer`)
@@ -456,6 +456,21 @@ await check('pspp_export_chart and pspp_export_document write files', async () =
   await call('pspp_export_document', { path: pdf })
   assert.ok(existsSync(pdf) && statSync(pdf).size > 0, 'export_document wrote nothing')
   assert.match(readFileSync(pdf).subarray(0, 5).toString('latin1'), /^%PDF-/, 'export_document did not write a pdf')
+})
+
+await check('pspp_report_book writes the selected tables and charts', async () => {
+  await call('pspp_run', { syntax: 'FREQUENCIES /VARIABLES=group.' })
+  await call('pspp_chart', { type: 'bar', variable: 'score', by: 'group' })
+  const docx = join(dir, 'book.docx')
+  const book = await call('pspp_report_book', { path: docx, title: 'Book' })
+  assert.ok(existsSync(docx) && statSync(docx).size > 0, 'report_book wrote nothing')
+  assert.equal(book.format, 'docx')
+  assert.ok(book.tables >= 1, 'report_book found no table')
+  const html = join(dir, 'book.html')
+  await call('pspp_report_book', { path: html, title: 'Book' })
+  const htmlText = readFileSync(html, 'utf8')
+  assert.match(htmlText, /<h1>Book<\/h1>/)
+  assert.match(htmlText, /rpt-toc/)
 })
 
 await check('pspp_merge adds the variables of another system file', async () => {

@@ -67,7 +67,7 @@ export function apply(ctx, config = {}) {
 
   /**
    * The tools are mounted by a separate, preset-scoped plugin (`dsh-analytics/tools`)
-   * so that a session which never asked for statistics does not pay for 23 tool
+   * so that a session which never asked for statistics does not pay for 48 tool
    * definitions. The registry has to come from here anyway: the panel and the
    * conversation must edit the same dataset, and two registries would give them
    * two datasets that look identical.

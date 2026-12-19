@@ -4,7 +4,7 @@ PSPP 作为 DeepSeek Harness 插件自带引擎的统计分析工作台：**不�
 
 先看 **[能干什么、不能干什么](docs/SCOPE.md)**（一页说明：装了能得到什么、哪些统计方法引擎里没有、数据不出本机）。
 
-界面在 DSH 原生右侧栏里以 **统计分析** 标签页出现（通过 `dsh-better-sidebar` 的 `registerTab` 注册），按 SPSS 的操作范式组织：菜单栏 + 工具栏 + 数据视图 / 变量视图 / 语法 / 输出查看器 + 分析对话框。名字里的 analytics 说的是用途，真正干活的是自带的 GNU PSPP 引擎。
+界面在 DSH 原生右侧栏里以 **统计分析** 标签页出现（通过官方 `ctx.sidebarRightTabs` 注册），按 SPSS 的操作范式组织：菜单栏 + 工具栏 + 数据视图 / 变量视图 / 语法 / 输出查看器 + 分析对话框。名字里的 analytics 说的是用途，真正干活的是自带的 GNU PSPP 引擎。
 
 ## 界面
 
@@ -22,9 +22,9 @@ PSPP 作为 DeepSeek Harness 插件自带引擎的统计分析工作台：**不�
 
 ## Requirements
 
-- DeepSeek Harness **>= 0.2.0**（`package.json` 的 `engines.dsh` 声明了这个范围；低于它的宿主会在安装时就拒绝）
+- DeepSeek Harness **>= 0.2.2-rc.1 < 0.4.0**（`package.json` 的 `engines.dsh` 声明了这个范围；低于它的宿主会在安装时就拒绝）
 - Node.js **>= 20**（插件零运行时依赖；`npm test` 是自带脚本 + `node:assert`，其中 smoke/routes 两套要能跑起 PSPP 引擎）
-- 一个带 `dsh-better-sidebar` 的 profile：侧栏页签靠它的 `registerTab` 注册，`peerDependencies` 里是可选依赖
+- 官方右侧栏（DSH 0.2.2-rc.1 起内置）：页签靠 `ctx.sidebarRightTabs` 注册，`dsh-better-sidebar` 不再是依赖
 - 引擎：插件自带预编译 PSPP，**不需要**系统装 PSPP；本机平台没有 `engine/<platform>-<arch>/` 时按 `npm run engine:fetch` 从 `engine-v*` Release 拉，或回退到系统 `pspp`
 
 面板支持中文与英文两套界面（设置 → 统计分析 → 界面语言），分析输出的表头与数据值保持原样。
@@ -52,8 +52,8 @@ node scripts/install.mjs web --apply    # 真的装：装进 profile + 把 dsh-a
 | 半边 | 文件 | 职责 |
 | --- | --- | --- |
 | Host | `index.js`、`lib/*.js` | 自带引擎的进程管理、每会话工作区、数据读写、输出解析、`/analytics` HTTP API，并把工作区注册成 `analytics` 服务 |
-| 预设半 | `tools-entry.js` | 27 个 `pspp_*` 工具，只挂在「统计分析」Agent 预设里，别的会话拿不到 |
-| Client | `client.js` | 通过 `ctx.betterSidebar.registerTab()` 注册侧栏页签；所有请求走同一套 API |
+| 预设半 | `tools-entry.js` | 48 个 `pspp_*` 工具，只挂在「统计分析」Agent 预设里，别的会话拿不到 |
+| Client | `client.js` | 通过 `ctx.sidebarRightTabs` 注册右侧栏页签、认领 `.sav/.por/.sys/.dta` 文件资源；所有请求走同一套 API |
 
 面板的设置页（设置 → 统计分析）管个案上限、超时、`--safer` 与表格样式，写 `~/.dsh/analytics/settings.json`，不用改 profile patch；`registerTools` 那一项仍属部署决定，只展示。
 
@@ -87,7 +87,7 @@ Host 与 UI 共用**同一组 `Workspace` 方法**，所以"用户在对话框�
 
 ## HTTP API（前缀 `/analytics`）
 
-`api/state` `api/active` `api/open` `api/new` `api/rows` `api/output` `api/history` `api/run` `api/save` `api/saveSyntax` `api/export` `api/exportDoc` `api/exportOffice` `api/exportReport` `api/merge` `api/cell` `api/case` `api/paste` `api/variable` `api/sort` `api/flip` `api/find` `api/replace` `api/clear` `api/close` `api/convert` `api/sheets` `api/upload` `api/dir` `api/readFile` `api/writeText` `api/valuelabels` `api/mrset` `api/chart` `api/pairwise` `api/partial` `api/publication` `api/artifact` `api/chart/update` `api/chart/export` `api/report`
+`api/state` `api/active` `api/open` `api/new` `api/rows` `api/output` `api/history` `api/run` `api/save` `api/saveSyntax` `api/export` `api/exportDoc` `api/exportOffice` `api/exportReport` `api/merge` `api/cell` `api/case` `api/paste` `api/variable` `api/sort` `api/flip` `api/find` `api/replace` `api/clear` `api/close` `api/convert` `api/sheets` `api/upload` `api/dir` `api/readFile` `api/writeText` `api/valuelabels` `api/mrset` `api/chart` `api/pairwise` `api/partial` `api/publication` `api/artifact` `api/chart/update` `api/chart/export` `api/report` `api/reportBook` `api/tableEdit`
 所有请求经 `ctx.connection.requestRejection()` 做宿主同源的 Host/Origin 与浏览器认证检查。
 
 ## 数据编辑与联动
@@ -131,9 +131,9 @@ PSPP 2.1.3 的语法差异：`REGRESSION /STATISTICS=TOL`（含 `ALL`）会报�
 
 ## Agent 工具
 
-26 个，**由插件自带的「统计分析」Agent 预设挂载**（`preset-analytics` → `dsh-analytics/tools`）：新建会话时选「统计分析」，这些工具才出现在那个会话里；用别的预设的会话看不到它们，省下的正是这 26 条工具定义每次请求都要占的上下文。宿主半在 `index.js` 里把工作区注册成 `analytics` 服务，预设半据此拿同一个数据集，所以面板和对话永远改的是同一份数据。想让老装法（每个会话都带工具）继续工作，把 `cordis.patch.yml` 里 `analytics` 行的 `registerTools` 改成 `true`。
+48 个，**由插件自带的「统计分析」Agent 预设挂载**（`preset-analytics` → `dsh-analytics/tools`）：新建会话时选「统计分析」，这些工具才出现在那个会话里；用别的预设的会话看不到它们，省下的正是这 48 条工具定义每次请求都要占的上下文。宿主半在 `index.js` 里把工作区注册成 `analytics` 服务，预设半据此拿同一个数据集，所以面板和对话永远改的是同一份数据。想让老装法（每个会话都带工具）继续工作，把 `cordis.patch.yml` 里 `analytics` 行的 `registerTools` 改成 `true`。
 
-41 个：`pspp_survival_means` `pspp_status` `pspp_open` `pspp_new` `pspp_add_variable` `pspp_append_cases` `pspp_variables` `pspp_data` `pspp_run` `pspp_run_file` `pspp_convert` `pspp_analyze` `pspp_transform` `pspp_chart` `pspp_publication_table` `pspp_pairwise` `pspp_partial` `pspp_cox` `pspp_discriminant` `pspp_cluster` `pspp_timeseries` `pspp_multinomial` `pspp_ordinal` `pspp_poisson` `pspp_wls` `pspp_twostage` `pspp_distribution` `pspp_correspondence` `pspp_mca` `pspp_curve` `pspp_mds` `pspp_loglinear` `pspp_competing` `pspp_lifetable` `pspp_edit_chart` `pspp_save` `pspp_merge` `pspp_export_document` `pspp_export_office` `pspp_export_chart` `pspp_export`
+48 个：`pspp_status` `pspp_open` `pspp_new` `pspp_add_variable` `pspp_append_cases` `pspp_variables` `pspp_data` `pspp_run` `pspp_run_file` `pspp_convert` `pspp_analyze` `pspp_transform` `pspp_chart` `pspp_publication_table` `pspp_profile` `pspp_sentences` `pspp_numbers` `pspp_power` `pspp_advise` `pspp_repro` `pspp_pairwise` `pspp_partial` `pspp_cluster` `pspp_timeseries` `pspp_discriminant` `pspp_cox` `pspp_competing` `pspp_survival_means` `pspp_lifetable` `pspp_multinomial` `pspp_twostage` `pspp_wls` `pspp_poisson` `pspp_correspondence` `pspp_loglinear` `pspp_mds` `pspp_curve` `pspp_mca` `pspp_distribution` `pspp_ordinal` `pspp_edit_chart` `pspp_save` `pspp_merge` `pspp_export_document` `pspp_export_office` `pspp_export_chart` `pspp_report_book` `pspp_export`
 
 - `pspp_analyze`：frequencies / descriptives / crosstabs / ttest_independent / ttest_paired / ttest_one_sample / oneway / glm / correlation / regression / logistic / factor / reliability / npar（卡方）/ npar_binomial / npar_ks / npar_runs / npar_wilcoxon / npar_sign / npar_mannwhitney / npar_kruskal / npar_friedman / examine / means / ctables / roc / cluster（npar 子过程与「分析 → 非参数检验」对话框生成同一份语法）
 - `pspp_transform`：compute / recode / sort / aggregate / select / filter / weight / split / rename / delete / sample / count / rank（全部写回数据集）
@@ -151,7 +151,7 @@ PSPP 2.1.3 的语法差异：`REGRESSION /STATISTICS=TOL`（含 `ALL`）会报�
     safer: false
     evictIdle: true      # 关掉后会话数据集常驻内存
     maxIdleMs: 1800000   # 空闲多久释放（毫秒）
-    registerTools: false # true = 回到 0.26 之前的做法：每个会话都挂 27 个 pspp_* 工具
+    registerTools: false # true = 回到 0.26 之前的做法：每个会话都挂 48 个 pspp_* 工具
 ```
 
 `registerTools: false`（默认）时工具只由预设半 `dsh-analytics/tools` 提供，也就是只出现在选了「统计分析」预设的会话里。它会被记进启动日志：`[dsh-analytics] <版本> routes ready (registerTools=false)`。
@@ -206,7 +206,7 @@ npm pack                     # 打 tgz（含 engine/）
 
 ⚠️ `verify` 读 `npm pack --json` 的输出：npm 12 返回的是按包名索引的对象，工具按早期版本的数组解析，会报 `object is not iterable`。本地 npm 12 想跑它，得在 PATH 前面挂一份 npm 11（`npm i --prefix /tmp/npm11 npm@11` 后用 `PATH=/tmp/npm11/node_modules/.bin:$PATH` 执行）；CI 的 node 20/22 自带 npm 10/11，不受影响。
 
-它的 `verify` 默认还会把面板挂到 jsdom 里，但这一步对**本插件不成立**：我们的界面是 `dsh-better-sidebar` 的页签，而工具内置的 stub host 没有 `betterSidebar` 服务，挂载必然报 "registered nothing"。所以 CI 用 `--no-mount`，客户端那一半改由 `test/client.mjs` 覆盖——它自带一个提供 `betterSidebar` 与 `sidebarRight` 的 host，把 `registerTab` / `registerFileViewer` 的登记、菜单栏渲染、空工作台不显示标签条、以及"文件面板转交后关掉自己的中转标签"都断言了一遍。
+它的 `verify` 默认还会把面板挂到 jsdom 里，但这一步对**本插件不成立**：我们的界面通过官方 `sidebarRightTabs` 与右侧栏槽位注册，而工具内置的 stub host 没有这些服务，挂载必然报 "registered nothing"。所以 CI 用 `--no-mount`，客户端那一半改由 `test/client.mjs` 覆盖——它自带一个提供 `sidebarRightTabs` 与 `sidebarRight` 的 host，把页签类型与资源认领的登记、菜单栏渲染、空工作台不显示标签条都断言了一遍。
 
 ### 改了代码之后怎么生效
 

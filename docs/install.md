@@ -6,15 +6,15 @@
 
 | 依赖 | 要求 | 是否必装 | 说明 |
 | --- | --- | --- | --- |
-| DeepSeek Harness | 0.2.x（core 0.2.1-rc 起验证） | 是 | 提供 Loader / 插件运行时 / Web GUI |
-| `dsh-better-sidebar` | ^0.28.0 | 侧栏必装 | 只提供 `registerTab`；不装时面板页签不出现，`pspp_*` 工具仍可用 |
+| DeepSeek Harness | >= 0.2.2-rc.1 < 0.4.0 | 是 | 提供 Loader / 插件运行时 / Web GUI 与官方右侧栏 |
+| 官方右侧栏 | DSH 0.2.2-rc.1 起内置 | 是 | 插件通过 `ctx.sidebarRightTabs` 注册页签与文件资源，不再依赖 `dsh-better-sidebar` |
 | Node.js | ≥ 20（实测 24.x） | 是 | host 半只用内置模块；client 半 `require('react')` 由 DSH 提供 |
 | 平台 | Linux x64 · Windows x64（实测）；Linux arm64 · macOS arm64/x64（未验证构建） | 是 | Release 的 .tgz 带 `engine/linux-x64/` 与 `engine/win32-x64/`；其余平台用 `npm run engine:fetch` 从 `engine-v1` 拉 `engine-<platform>.tgz`，或按「引擎重建」自己编 |
 | glibc | ≥ 2.28 | 是 | 引擎在 AlmaLinux 8（glibc 2.28）上编译，见「引擎重建」 |
 | 磁盘 | 约 26 MB | 是 | `engine/linux-x64/` 23 MB + 代码与文档（portable 包 3 MB，装完再取引擎） |
 | 系统 PSPP | — | **否** | 插件优先用包内 `engine/<平台>-<架构>/bin/pspp` |
 
-npm 依赖：**无运行时 npm 依赖**。peer 只有 `@deepseek-ai/cordis` 与 `dsh-better-sidebar`（后者标 optional）。
+npm 依赖：**无运行时 npm 依赖**，也没有 peerDependencies。
 
 ## 从 npm 取同一份 tarball（0.122.2 起）
 
@@ -85,7 +85,7 @@ plugin_manager install_bundle <项目目录>
 装完检查：
 
 - Loader 里出现 entry `include:analytics`（`plugin_manager list_plugins` 可见 `dsh-analytics`）
-- 新建会话时预设选择器里出现 **统计分析**（`preset-analytics`）；选中它之后对话里出现 47 个工具：`pspp_survival_means` `pspp_status` `pspp_open` `pspp_new` `pspp_variables` `pspp_data` `pspp_run` `pspp_run_file` `pspp_analyze` `pspp_transform` `pspp_chart` `pspp_edit_chart` `pspp_export_chart` `pspp_save` `pspp_convert` `pspp_export` `pspp_export_document` `pspp_export_office` `pspp_merge` `pspp_add_variable` `pspp_append_cases` `pspp_publication_table` `pspp_pairwise` `pspp_partial` `pspp_cox` `pspp_discriminant` `pspp_cluster` `pspp_timeseries` `pspp_multinomial` `pspp_ordinal` `pspp_poisson` `pspp_wls` `pspp_twostage` `pspp_distribution` `pspp_correspondence` `pspp_mca` `pspp_curve` `pspp_mds` `pspp_loglinear` `pspp_competing` `pspp_lifetable` `pspp_profile` `pspp_sentences` `pspp_numbers` `pspp_advise` `pspp_repro` `pspp_power`
+- 新建会话时预设选择器里出现 **统计分析**（`preset-analytics`）；选中它之后对话里出现 48 个工具：`pspp_status` `pspp_open` `pspp_new` `pspp_add_variable` `pspp_append_cases` `pspp_variables` `pspp_data` `pspp_run` `pspp_run_file` `pspp_convert` `pspp_analyze` `pspp_transform` `pspp_chart` `pspp_publication_table` `pspp_profile` `pspp_sentences` `pspp_numbers` `pspp_power` `pspp_advise` `pspp_repro` `pspp_pairwise` `pspp_partial` `pspp_cluster` `pspp_timeseries` `pspp_discriminant` `pspp_cox` `pspp_competing` `pspp_survival_means` `pspp_lifetable` `pspp_multinomial` `pspp_twostage` `pspp_wls` `pspp_poisson` `pspp_correspondence` `pspp_loglinear` `pspp_mds` `pspp_curve` `pspp_mca` `pspp_distribution` `pspp_ordinal` `pspp_edit_chart` `pspp_save` `pspp_merge` `pspp_export_document` `pspp_export_office` `pspp_export_chart` `pspp_report_book` `pspp_export`
 - 别的预设（standard / Blender / 逆向渗透 / 小说…）的会话里**没有**任何 `pspp_*` 工具——这是刻意的，见 README「Agent 工具」
 - 调用 `pspp_status` 应返回 `engine.source: "bundled"`、`engine.version: "pspp (GNU PSPP) 2.1.3"`，`engine.binary` 指向 `engine/linux-x64/bin/pspp`
 - 刷新页面后，右侧栏页签条出现 **PSPP**
@@ -223,7 +223,7 @@ maxIdleMs: 1800000   # 空闲多久释放（默认 30 分钟）
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| 侧栏没有「统计分析」页签 | 没装 `dsh-better-sidebar`，或页面没刷新 | 装 better-sidebar；刷新页面（client 走 combo 的 rev 缓存） |
+| 侧栏没有「统计分析」页签 | DSH 低于 0.2.2-rc.1，或页面没刷新 | 升级 DSH；刷新页面（client 走 combo 的 rev 缓存） |
 | 面板空白 / 请求 401 | 浏览器认证围栏，页面请求必须带宿主 cookie | 从 DSH 页面内打开；curl 直连需要宿主 cookie |
 | `pspp_status` 报引擎不存在 | `engine/<平台>-<架构>/bin/pspp` 丢失或平台目录不存在 | 先 `npm run engine:fetch` 拉对应平台产物；仍不行再在本机重建，或配置 `engineDir` 指向可用引擎 |
 | 引擎报 `GLIBC_2.xx not found` | 宿主 glibc 比构建机更旧 | 换更老的基线镜像重建引擎 |

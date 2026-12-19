@@ -2,7 +2,7 @@
   "meta": {
     "title": "Analytics",
     "description": "dsh-analytics: an SPSS-style statistics workbench backed by a bundled GNU PSPP engine — data view, variable view, syntax, output viewer, analysis dialogs, and agent-readable datasets.",
-    "count": 2056
+    "count": 2062
   },
   "strings": {
     " 个个案": " cases",
@@ -141,7 +141,6 @@
     "例；分析、保存与导出仍在完整数据上跑": " cases; analyses, saving and export still use the full data",
     "保存": "Save",
     "保存中…": "Saving…",
-    "保存后这张表按新排版显示，导出 HTML 时一并生效；导出的 Word/Excel 仍是 PSPP 原始表格。": "After saving, this table is shown with the new layout, and HTML export follows it; Word/Excel export still writes PSPP's original table.",
     "保存数据": "Save Data",
     "保存数据集到…": "Save Dataset As…",
     "保存语法文件到…": "Save Syntax File As…",
@@ -176,7 +175,6 @@
     "关闭加权": "Turn Off Weight",
     "关闭数据集": "Close Dataset",
     "关闭这个数据集": "Close this dataset",
-    "关闭这个标签页": "Close this tab",
     "内置": "Bundled",
     "内置 PSPP 引擎 + SPSS 风格工作台；统计过程由 PSPP 执行。": "Bundled PSPP engine with an SPSS-style workbench; PSPP runs the statistical procedures.",
     "写入": "Write",
@@ -379,7 +377,6 @@
     "工作表": "Worksheet",
     "左": "Left",
     "左轴": "Left axis",
-    "已交给「统计分析」打开": "Handed to Statistics to open",
     "已保存": "Saved",
     "已保存。界面语言、表格样式、允许的目录、导出上限立即生效；载入上限与超时在下一次使用生效。": "Saved. Language, table style, allowed directories and the export cap take effect immediately; the case cap and timeout take effect next time.",
     "已保存语法": "Syntax saved",
@@ -836,7 +833,6 @@
     "这个 .dta 里没有变量": "This .dta has no variables",
     "这个 .ods 里没有工作表": "This .ods has no worksheets",
     "这个 .xlsx 里没有工作表": "This .xlsx has no worksheets",
-    "这个中转标签应该会自动关闭；没关掉就点下面的按钮。": "This handoff tab should close itself; if it does not, use the button below.",
     "这个位置需要数值变量，字符串变量不能参与计算": "This spot needs a numeric variable; string variables cannot be computed with",
     "这个对话框直接画图（或在插件里计算），不生成 PSPP 语法。": "This dialog draws the chart (or computes it inside the plugin) and produces no PSPP syntax.",
     "这个开关决定 pspp_* 工具是否进每个会话，属于部署决定：改 cordis.patch.yml 后停→启插件。": "This switch decides whether the pspp_* tools enter every session, which is a deployment decision: edit cordis.patch.yml, then disable and re-enable the plugin.",
@@ -1243,7 +1239,6 @@
     "值标签 — {0}": "Value Labels — {0}",
     "{0} 有未保存的改动。关闭后这些改动只剩下工作文件里的一份副本，面板里没有入口再打开它。要先保存吗？": "{0} has unsaved changes. Once it is closed, the only copy left is in the working file and the panel has no way to reopen it. Save first?",
     "只导出「{0}」": "Export only \"{0}\"",
-    "已交给「统计分析」打开 {0}。": "Handed {0} to Statistics.",
     "设置读不出来：{0}": "Could not read the settings: {0}",
     "插入变量": "Insert Variable",
     "调整变量顺序": "Reorder Variables",
@@ -1398,7 +1393,6 @@
     "表达式里的「{0}」不是当前数据集里的变量：变量名区分大小写之外按原样写，函数名请从下面点选": "\"{0}\" in the expression is not a variable in this dataset: write names as they are, and pick functions from the list below",
     "目标变量可以是不存在的名字（会新建一列）；表达式里的函数与变量名点下面的按钮插入。保存 = 写回数据集。": "The target may be a new name (a column is created). Insert functions and variable names with the buttons below. Save writes back to the dataset.",
     "括号要成对；变量名必须是当前数据集里的（表达式里写新名字不会算出来）。": "Brackets must pair up, and every name must already exist in the dataset.",
-    "统计分析 · 数据文件": "Statistical analysis · data file",
     "快捷键一览…": "Keyboard shortcuts…",
     "快捷键一览": "Keyboard shortcuts",
     "菜单": "Menus",
@@ -2060,6 +2054,18 @@
     "当前打开的是「{0}」（{1} 例），打开示例数据会把它换掉，而且不能撤销。": "「{0}」 is open ({1} cases); opening the sample data replaces it, and that cannot be undone.",
     "要留着这份数据，先在「文件 → 保存」里存成 .sav；只想看示例、不想要当前数据，就点「替换并打开」。": "To keep this data, save it as .sav under File → Save first; if you only want the sample, choose Replace and open.",
     "当前已经打开了一份数据，这一步会把它换掉，而且不能撤销。": "A dataset is already open; this step replaces it and that cannot be undone.",
-    "替换并继续": "Replace and continue"
+    "替换并继续": "Replace and continue",
+    "保存后屏幕、CSV、Word、Excel 与报告成册都按新排版导出；表标题留空沿用原标题。PDF/ODT 由 PSPP 重放，不含表格排版修改。": "After saving, the screen, CSV, Word, Excel and bound report all use the new layout; leaving the table title empty keeps the original. PDF/ODT are replayed by PSPP and do not include table layout edits.",
+    "我的模板": "My templates",
+    "模板名称": "Template name",
+    "保存当前语法": "Save current syntax",
+    "给模板起个名字": "Name this template",
+    "语法页是空的": "The syntax page is empty",
+    "已保存模板 {0}": "Saved template {0}",
+    "运行历史是空的": "Run history is empty",
+    "已导出 {0} 条运行历史": "Exported {0} run history entries",
+    "导出全部": "Export all",
+    "清空全部运行历史？": "Clear all run history?",
+    "清空历史": "Clear history"
   }
 }

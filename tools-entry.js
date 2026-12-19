@@ -2,7 +2,7 @@
  * The preset-scoped half: the `pspp_*` tools.
  *
  * Every tool definition costs context in every request of the session that
- * carries it, and analytics is a deliberate activity — nobody wants 23
+ * carries it, and analytics is a deliberate activity — nobody wants 48
  * statistics tools in a session about CSS. So the Host half (`dsh-analytics`)
  * owns the engine, the workspace registry and the HTTP API, and this separate
  * plugin mounts the tools. A session only sees them when it runs the

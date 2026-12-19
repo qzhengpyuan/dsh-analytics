@@ -1,6 +1,6 @@
 /* eslint-disable react/prop-types */
 /**
- * Client half: an SPSS-style workbench registered as a better-sidebar tab.
+ * Client half: an SPSS-style workbench registered as an official right-sidebar tab.
  * Everything talks to the Host half through /analytics/api, which is the
  * same surface the agent tools drive.
  */
@@ -799,26 +799,6 @@ const SHORTCUTS = [
       throw new Error('宿主返回的数据形状不认识：需要 { ok:true, state:{…} }，或者直接给状态对象')
     }
 
-    // Sidebar tabs mint their own workspace ids; a module-level counter keeps
-    // two tabs from picking the same suffix.
-    /**
-     * Give a bottom-workbench PSPP tab the name of the file it loaded.
-     *
-     * Several tabs each own a dataset, so four tabs called "PSPP" is how a user
-     * edits the wrong one. The primary tab keeps the plugin's own title, and a
-     * failure here must never fail the open: the tab strip is decoration.
-     */
-    function renameDocTab(service, docId, baseSessionId, datasetName) {
-      if (!datasetName || docId === baseSessionId) return false
-      if (typeof service?.updateTab !== 'function') return false
-      try {
-        service.updateTab(`analytics:${docId}`, { title: String(datasetName) })
-        return true
-      } catch {
-        return false
-      }
-    }
-
     let DOC_SEQ = 1
 
     const CSS = `.ap-prov {
@@ -1411,17 +1391,6 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       if (style.textContent !== CSS) style.textContent = CSS
     }
 
-    const ICON = (size) => h('svg', {
-      width: size, height: size, viewBox: '0 0 64 64', 'aria-hidden': true, style: { display: 'block' },
-    }, [
-      h('rect', { key: 'bg', x: 3, y: 3, width: 58, height: 58, rx: 12, fill: '#12508f' }),
-      h('rect', { key: 'b1', x: 13, y: 34, width: 7, height: 16, rx: 1.5, fill: '#fff' }),
-      h('rect', { key: 'b2', x: 24, y: 26, width: 7, height: 24, rx: 1.5, fill: '#fff' }),
-      h('rect', { key: 'b3', x: 35, y: 31, width: 7, height: 19, rx: 1.5, fill: '#fff' }),
-      h('rect', { key: 'b4', x: 46, y: 20, width: 7, height: 30, rx: 1.5, fill: '#fff' }),
-      h('path', { key: 'line', d: 'M12 24 C22 12, 30 30, 40 18 S54 12, 54 12', fill: 'none', stroke: '#8cc8ff', strokeWidth: 2.6, strokeLinecap: 'round' }),
-    ])
-
     /**
      * The line-art twin of the panel's icon.
      *
@@ -1754,7 +1723,24 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       })
     }
 
+    function effectiveTableMatrix(item) {
+      const matrix = localizedTableMatrix(item)
+      const edits = item?.table?.edits
+      if (!Array.isArray(matrix) || !edits || !Array.isArray(edits.headers)) return matrix
+      if (!edits.headers.some((value) => value !== '')) return matrix
+      return matrix.map((row, index) => {
+        if (index !== 0 || !Array.isArray(row)) return row
+        return row.map((cell, cellIndex) => (
+          edits.headers[cellIndex] !== undefined && edits.headers[cellIndex] !== ''
+            ? edits.headers[cellIndex]
+            : cell
+        ))
+      })
+    }
+
     function localizedTableCaption(item) {
+      const edited = String(item?.table?.edits?.caption ?? '').trim()
+      if (edited) return edited
       const caption = item?.table?.caption
       if (item?.plugin !== true) return caption
       return typeof caption === 'string' ? tr(caption) : caption
@@ -2023,15 +2009,6 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       const sd = pick(matrix[1], ['Std. Deviation', 'Std Dev'])
       if (sd) facts.push(`SD=${sd}`)
       return facts.join(' · ')
-    }
-
-    /**
-     * Ask the host to turn a chart into a raster file.
-     * @returns {Promise<{url: string, bytes: number}>}
-     */
-    async function exportChartPng(path, url) {
-      const value = await api('api/chart/export', { path, url })
-      return value.result
     }
 
     // Kept outside the module loader's closure so the jsdom test can call them.
@@ -2401,28 +2378,6 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
         h('label', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
           h('input', { type: 'checkbox', checked: header, onChange: (event) => setHeader(event.target.checked) }),
           '第一行是变量名')))
-    }
-
-    function VariablePicker({ variables, value, onChange, multiple = true, height }) {
-      const selected = multiple ? value : (value ? [value] : [])
-      const toggle = (name) => {
-        if (!multiple) {
-          onChange(value === name ? null : name)
-          return
-        }
-        const next = selected.includes(name) ? selected.filter((entry) => entry !== name) : [...selected, name]
-        onChange(next)
-      }
-      return h('div', { className: 'ap-picker' },
-        h('div', { className: 'ap-picker-list', style: height ? { height } : undefined },
-          variables.map((variable) => h('label', { key: variable.name },
-            h('input', {
-              type: multiple ? 'checkbox' : 'radio',
-              checked: selected.includes(variable.name),
-              onChange: () => toggle(variable.name),
-            }),
-            h('span', { translate: false }, variable.name),
-            variable.label ? h('span', { className: 'ap-hint', translate: false }, ` ${variable.label}`) : null))))
     }
 
     function Field({ label, children, hint }) {
@@ -6680,7 +6635,7 @@ function normalizeChoices(list) {
      * header and the "note:" line under the table.
      */
     function TableEditDialog({ item, edits, onSave, onReset, onClose }) {
-      const matrix = Array.isArray(item?.table?.matrix) ? item.table.matrix : []
+      const matrix = Array.isArray(item?.table?.matrix) ? (localizedTableMatrix(item) ?? item.table.matrix) : []
       const header = Array.isArray(matrix[0]) ? matrix[0] : []
       const columns = Math.max(header.length, 1)
       const [headers, setHeaders] = useState(() => Array.from({ length: columns }, (_, index) => (
@@ -6690,6 +6645,7 @@ function normalizeChoices(list) {
         edits?.widths?.[index] ?? ''
       )))
       const [footnote, setFootnote] = useState(edits?.footnote ?? '')
+      const [caption, setCaption] = useState(edits?.caption ?? '')
       const setAt = (list, index, value) => list.map((entry, position) => (position === index ? value : entry))
       return h(Modal, {
         title: tr('编辑表格 — {0}', item?.title ?? tr('表格')),
@@ -6700,6 +6656,7 @@ function normalizeChoices(list) {
           headers,
           widths: widths.map((value) => Number(value) || 0),
           footnote,
+          caption,
         }),
         leading: [
           h('button', { key: 'reset', className: 'ap-tool', onClick: onReset }, '恢复默认'),
@@ -6725,6 +6682,14 @@ function normalizeChoices(list) {
         placeholder: '自动',
         onChange: (event) => setWidths(setAt(widths, index, event.target.value)),
       })))),
+      h('div', { className: 'ap-dlg-caption', style: { marginTop: 12 } }, '表标题'),
+      h('input', {
+        type: 'text',
+        style: { width: '100%' },
+        value: caption,
+        placeholder: localizedTableCaption(item) ?? '',
+        onChange: (event) => setCaption(event.target.value),
+      }),
       h('div', { className: 'ap-dlg-caption', style: { marginTop: 12 } }, '脚注（如「注：数据以均数±标准差表示」）'),
       h('input', {
         type: 'text',
@@ -6732,14 +6697,14 @@ function normalizeChoices(list) {
         value: footnote,
         onChange: (event) => setFootnote(event.target.value),
       }),
-      h('div', { className: 'ap-hint' }, '保存后这张表按新排版显示，导出 HTML 时一并生效；导出的 Word/Excel 仍是 PSPP 原始表格。'))
+      h('div', { className: 'ap-hint' }, '保存后屏幕、CSV、Word、Excel 与报告成册都按新排版导出；表标题留空沿用原标题。PDF/ODT 由 PSPP 重放，不含表格排版修改。'))
     }
 
     function OutputDoc({
       items, state, onRemove, onEditChart, onExportChart = () => {}, tableStyle = 'default',
       picks = null, onTogglePick = null, onReportExport = null,
       onReplayRun = null, onInsertRunSyntax = null,
-      tableEdits = {}, onEditTable = () => {}, onPairwise = () => {}, onRoc = () => {},
+      onEditTable = () => {}, onPairwise = () => {}, onRoc = () => {},
       onExportItem = () => {}, pngScale = 1, onPickScale = () => {}, onRedrawChart = () => {},
     }) {
       const [active, setActive] = useState(null)
@@ -6949,7 +6914,7 @@ function normalizeChoices(list) {
               remove)
             if (item.kind === 'table') {
               const caption = localizedTableCaption(item)?.trim()
-              const csv = () => tableToCsv(item.table?.matrix)
+              const csv = () => tableToCsv(effectiveTableMatrix(item))
               return h('div', { key: item.id, 'data-item-id': item.id, className: 'ap-item' },
                 head(item.plugin === true ? tr(item.title || caption || '表格') : (item.title || caption || '表格'), [
                   item.roc
@@ -7004,8 +6969,8 @@ function normalizeChoices(list) {
                   // PSPP's own HTML cannot carry those edits.
                   const full = expandedTables[item.id] === true
                   const limit = full ? 0 : PREVIEW_ROWS
-                  const edits = tableEdits[item.id]
-                  const matrix = localizedTableMatrix(item) ?? item.table.matrix
+                  const edits = item.table?.edits ?? null
+                  const matrix = effectiveTableMatrix(item) ?? item.table.matrix
                   const matrixRows = Array.isArray(matrix) ? matrix.length : 0
                   const bodyRows = Math.max(0, matrixRows - 1)
                   const shownRows = limit > 0 ? Math.min(limit, bodyRows) : bodyRows
@@ -7321,7 +7286,6 @@ function normalizeChoices(list) {
       // covered directly instead of through a rendered dialog.
       globalThis.__AP_TEST_HOOKS__.pathDirname = pathDirname
       globalThis.__AP_TEST_HOOKS__.pathJoin = pathJoin
-      globalThis.__AP_TEST_HOOKS__.renameDocTab = renameDocTab
       globalThis.__AP_TEST_HOOKS__.stateOf = stateOf
       // Declared below this block, but function declarations hoist: the hooks
       // object is filled while the factory body runs, so the order is safe.
@@ -7377,39 +7341,10 @@ function normalizeChoices(list) {
       )
     }
 
-    // A click on `.sav`/`.por`/`.sys`/`.dta` in the Files panel is answered by
-    // better-sidebar with a viewer tab of its own. That tab is not a second
-    // window we want: it hands the path to the one workbench panel and closes
-    // itself, so every dataset lives as a document inside the panel.
-    const FILE_HANDOFFS = []
-    const FILE_HANDOFF_EVENT = 'analytics-pspp:file-handoff'
-    const requestFileHandoff = (sessionId, path) => {
-      if (!sessionId || !path) return
-      FILE_HANDOFFS.push({ sessionId, path })
-      if (FILE_HANDOFFS.length > 20) FILE_HANDOFFS.splice(0, FILE_HANDOFFS.length - 20)
-      try {
-        window.dispatchEvent(new CustomEvent(FILE_HANDOFF_EVENT, { detail: { sessionId, path } }))
-      } catch { /* the panel also drains on its poll */ }
-    }
-    const takeFileHandoffs = (sessionId) => {
-      if (!sessionId) return []
-      const mine = []
-      const rest = []
-      for (const entry of FILE_HANDOFFS) (entry.sessionId === sessionId ? mine : rest).push(entry)
-      FILE_HANDOFFS.length = 0
-      FILE_HANDOFFS.push(...rest)
-      return mine
-    }
-
     // The file picker is a separate dialog state, so the path it returns is
     // handed back through this slot instead of through the dialog tree.
     let LABEL_FILE_PICKED = null
 let ITEM_CSV_PENDING = null
-
-    // Tabs created by this page (a dropped file, a second dataset) must open
-    // their file once. Tabs restored by a page reload must not: the workspace
-    // is either restored by the host or left empty.
-    const PENDING_OPEN = new Set()
 
     function basenameOf(path) {
       const text = typeof path === 'string' ? path : ''
@@ -7594,7 +7529,6 @@ let ITEM_CSV_PENDING = null
       // Per-table layout overrides (column widths, header wording, footnote),
       // keyed by output item id. They survive collapse and are used by the HTML
       // export; the Word/Excel export still writes PSPP's own numbers.
-      const [tableEdits, setTableEdits] = useState({})
       // The 设置 page owns the persistent preset (`three-line` | `grid`) and it
       // arrives with every state; the 视图 menu is a per-browser override on top
       // of it, so a user who wants plain tables for one afternoon does not have
@@ -7677,6 +7611,46 @@ let ITEM_CSV_PENDING = null
           return next
         })
       }, [])
+      const [customTemplates, setCustomTemplates] = useState(() => {
+        try {
+          const parsed = JSON.parse(localStorage.getItem('ap.syntaxTemplates') ?? '[]')
+          return Array.isArray(parsed)
+            ? parsed.filter((entry) => entry && typeof entry.label === 'string' && typeof entry.syntax === 'string')
+            : []
+        } catch { return [] }
+      })
+      const saveCustomTemplate = useCallback((label, text) => {
+        const entry = { label, syntax: text, at: Date.now() }
+        setCustomTemplates((current) => {
+          const next = [entry, ...current.filter((item) => item.label !== label)].slice(0, 50)
+          try { localStorage.setItem('ap.syntaxTemplates', JSON.stringify(next)) } catch { /* quota */ }
+          return next
+        })
+      }, [])
+      const removeCustomTemplate = useCallback((label, at) => {
+        setCustomTemplates((current) => {
+          const next = current.filter((entry) => !(entry.label === label && entry.at === at))
+          try { localStorage.setItem('ap.syntaxTemplates', JSON.stringify(next)) } catch { /* quota */ }
+          return next
+        })
+      }, [])
+      const removeRunHistory = useCallback((runId, at) => {
+        setRunHistory((current) => {
+          const next = current.filter((entry) => !(String(entry.runId) === String(runId) && entry.at === at))
+          try { localStorage.setItem('ap.runHistory', JSON.stringify(next)) } catch { /* quota */ }
+          return next
+        })
+      }, [])
+      const clearRunHistory = useCallback(() => {
+        setRunHistory([])
+        try { localStorage.removeItem('ap.runHistory') } catch { /* quota */ }
+      }, [])
+      const exportRunHistory = useCallback(() => {
+        if (runHistory.length === 0) { notify(tr('运行历史是空的')); return }
+        const text = runHistory.slice().reverse().map((entry) => `* ${entry.title || tr('运行 {0}', String(entry.runId))}\n${String(entry.text).trim()}\n`).join('\n')
+        saveTextFile('run-history.txt', text, 'text/plain;charset=utf-8')
+        notify(tr('已导出 {0} 条运行历史', runHistory.length))
+      }, [runHistory])
       const syntaxForRun = useCallback((runId) => {
         const hit = runHistory.find((entry) => String(entry.runId) === String(runId))
         return hit ? hit.text : ''
@@ -7780,10 +7754,6 @@ let ITEM_CSV_PENDING = null
         const stored = Number(localStorage.getItem('ap.rowHeight'))
         return Number.isFinite(stored) && stored >= 16 && stored <= 48 ? stored : 22
       })
-      const applyRowHeight = useCallback((value) => {
-        setRowHeight(value)
-        try { localStorage.setItem('ap.rowHeight', String(value)) } catch { /* quota */ }
-      }, [])
       const [colWidths, setColWidths] = useState(() => {
         try { return JSON.parse(localStorage.getItem('ap.colWidths') ?? '{}') ?? {} } catch { return {} }
       })
@@ -8113,9 +8083,6 @@ let ITEM_CSV_PENDING = null
       useEffect(() => { busyRef.current = busy }, [busy])
       const viewRef = useRef(view)
       useEffect(() => { viewRef.current = view }, [view])
-      // Filled in below, once openPath exists: the poll effect must not depend
-      // on a callback declared later in this component.
-      const drainRef = useRef(() => {})
       useEffect(() => {
         if (!visible || !sessionId) return undefined
         let stopped = false
@@ -8132,7 +8099,6 @@ let ITEM_CSV_PENDING = null
             const current = stateRef.current
             const previous = current?.signal ?? null
             if (previous && next && JSON.stringify(previous) === JSON.stringify(next)) return
-            drainRef.current()
             // Stage two: something did move, so read the whole thing.
             const value = await api(stateUrl(sessionId))
             if (stopped) return
@@ -8865,35 +8831,27 @@ let ITEM_CSV_PENDING = null
         })
       }, [])
 
-      // Opening a second file must not throw the first one away: the sidebar
-      // gets one more PSPP tab, and that tab's own tab.meta.docId keys a
-      // workspace of its own on the host (SPSS opens a Data Editor per file).
-      // `path` is what the sidebar shows under a tab; `open` is the file to
-      // load. A dropped file has no path worth showing, so it only passes the
-      // workspace copy to `open` and the tab stays nameless.
+      // Opening a second file must not throw the first one away: the official
+      // right sidebar gets one more PSPP tab through a persistent file resource
+      // address, and each file keeps its own host workspace.
       const openInNewTab = useCallback((path, name, open, importOptions) => {
-        const service = ctx?.betterSidebar
-        if (!service?.openTab) return false
-        // openTab defaults to the RIGHT sidebar; a panel living in the bottom
-        // workbench has to ask for 'bottom' or the new tab appears elsewhere.
-        const root = rootRef.current
-        const bottom = Boolean(root && root.closest('.nArs4W_pane'))
-        // The right sidebar keeps one tab per tool type: there a second file
-        // becomes a document inside this panel, and openPath handles it.
-        if (!bottom) return false
-        const docId = `${baseSessionId}~${(DOC_SEQ += 1)}`
-        PENDING_OPEN.add(docId)
-        service.openTab({
-          type: 'analytics',
-          // Without an explicit id the bottom workbench reuses the type id and
-          // focuses the open tab instead of creating a second one.
-          id: `analytics:${docId}`,
-          title: 'PSPP',
-          ...(path ? { path } : {}),
-          target: 'bottom',
-          meta: { docId, ...(open ? { openPath: open } : {}), ...(importOptions ? { import: importOptions } : {}) },
-        })
-        notify(tr('新标签页：{0}', name ?? path))
+        if (!baseSessionId) return false
+        let service
+        try {
+          service = typeof ctx?.get === 'function' ? ctx.get('sidebarRight') : undefined
+        } catch { service = undefined }
+        if (!service || typeof service.openResource !== 'function') return false
+        const target = typeof open === 'string' && open ? open : path
+        if (typeof target !== 'string' || target === '') return false
+        try {
+          service.openResource(sessionFilePath(baseSessionId, target), {
+            params: {
+              ...(name ? { title: String(name) } : {}),
+              ...(importOptions ? { import: importOptions } : {}),
+            },
+          })
+        } catch { return false }
+        notify(tr('新标签页：{0}', name ?? target))
         return true
       }, [ctx, baseSessionId, notify])
 
@@ -8917,11 +8875,6 @@ let ITEM_CSV_PENDING = null
         }
         if (value?.state) setSt(stateOf(value))
         setView('data')
-        // A tab that just loaded a file should say which file: several PSPP
-        // tabs each hold their own dataset, and four tabs all called "PSPP"
-        // is how a user edits the wrong one. Only bottom-workbench tabs have a
-        // title to change; an in-panel document already carries its own name.
-        renameDocTab(ctx?.betterSidebar, docId, baseSessionId, value?.state?.dataset?.name)
         // Column headings that had to be renamed for PSPP's rules are worth a
         // notice: the column the user is looking for now carries a different
         // name, and its original heading is only in the variable label.
@@ -9014,33 +8967,6 @@ let ITEM_CSV_PENDING = null
           setBusy(false)
         }
       }, [sessionId, st?.dataset, openInNewTab])
-
-      // A file clicked in the Files panel arrives here (its viewer tab hands the
-      // path over and closes): open it in this panel, as its own document.
-      const drainFileHandoffs = useCallback(() => {
-        const entries = takeFileHandoffs(baseSessionId)
-        if (entries.length === 0) return
-        ;(async () => {
-          for (const entry of entries) {
-            try {
-              await openPath(entry.path, { seed: entry.path, title: basenameOf(entry.path) })
-            } catch (error) {
-              notify(error.message)
-            }
-          }
-        })()
-      }, [baseSessionId, openPath, notify])
-
-      useEffect(() => { drainRef.current = drainFileHandoffs }, [drainFileHandoffs])
-
-      useEffect(() => {
-        drainFileHandoffs()
-        const onHandoff = (event) => {
-          if (event?.detail?.sessionId === baseSessionId) drainFileHandoffs()
-        }
-        window.addEventListener(FILE_HANDOFF_EVENT, onHandoff)
-        return () => window.removeEventListener(FILE_HANDOFF_EVENT, onHandoff)
-      }, [drainFileHandoffs, baseSessionId])
 
       // A browser drop hands us the bytes, not a path, so the file is stored in
       // the workspace first and then opened through the normal route.
@@ -9225,7 +9151,7 @@ let ITEM_CSV_PENDING = null
           if (item.kind === 'table') {
             // Same cap as the Word/Excel writers: a saved HTML file has to stay
             // openable, and the note below says what was left out.
-            const edits = tableEdits[item.id]
+            const edits = item.table?.edits ?? null
             const matrixRows = Array.isArray(item.table?.matrix) ? item.table.matrix.length : 0
             const bodyRows = Math.max(0, matrixRows - 1)
             // The cap the host exports use, so all three files agree (0.31.3).
@@ -9233,7 +9159,7 @@ let ITEM_CSV_PENDING = null
             const clipBody = bodyRows > exportRows
             const limit = clipBody ? exportRows : 0
             const drawn = edits
-              ? { html: matrixHtml(item.table?.matrix, `ap-tbl-${tableStyle}`, edits, limit), total: bodyRows, shown: limit > 0 ? Math.min(limit, bodyRows) : bodyRows }
+              ? { html: matrixHtml(effectiveTableMatrix(item), `ap-tbl-${tableStyle}`, edits, limit), total: bodyRows, shown: limit > 0 ? Math.min(limit, bodyRows) : bodyRows }
               : item.table?.html?.includes?.('<table')
                 ? truncateTableHtml(item.table.html, limit)
                 : { html: matrixHtml(item.table?.matrix, `ap-tbl-${tableStyle}`, null, limit), total: bodyRows, shown: limit > 0 ? Math.min(limit, bodyRows) : bodyRows }
@@ -9309,7 +9235,7 @@ let ITEM_CSV_PENDING = null
         anchor.remove()
         window.setTimeout(() => URL.revokeObjectURL(url), 3000)
         notify('已导出 pspp-output.html')
-      }, [st, notify, tableEdits, tableStyle])
+      }, [st, notify, tableStyle])
 
       // 所有表格按顺序拼成一个 CSV，TABLE 行标出表名。
       const exportOutputCsv = useCallback(() => {
@@ -9319,7 +9245,7 @@ let ITEM_CSV_PENDING = null
         for (const item of tables) {
           const name = (item.table?.caption || item.title || 'table').replace(/\s+/g, ' ').trim()
           parts.push(`TABLE,${name}`)
-          parts.push(tableToCsv(item.table.matrix))
+          parts.push(tableToCsv(effectiveTableMatrix(item)))
           parts.push('')
         }
         saveTextFile('pspp-output.csv', parts.join('\n'))
@@ -9719,7 +9645,7 @@ let ITEM_CSV_PENDING = null
       // or figure alt text contains the query; the status bar shows the count.
       const items = outputQuery
         ? allItems.filter((item) => {
-          const haystack = [item.title, item.alt, item.table?.caption, tableToCsv(item.table?.matrix)]
+          const haystack = [item.title, item.alt, item.table?.caption, tableToCsv(effectiveTableMatrix(item))]
             .filter(Boolean).join('\n').toLowerCase()
           return haystack.includes(outputQuery.toLowerCase())
         })
@@ -10175,7 +10101,6 @@ let ITEM_CSV_PENDING = null
                     }
                     setDialog({ kind: 'chart', ...chart, current })
                   },
-                  tableEdits,
                   onEditTable: (item) => setDialog({ kind: 'tableedit', item }),
                   // SPSS 的导出能只导选中的输出；这张表就在眼前，比先在菜单里
                   // 选范围再回头找表更快。
@@ -10528,7 +10453,40 @@ let ITEM_CSV_PENDING = null
             onOk: () => setDialog(null),
           },
           h('div', { className: 'ap-hint' }, tr('点一条就插到语法页末尾：尖括号里的是占位符，换成你自己的变量名再运行。')),
+          h('div', { className: 'ap-row' },
+            h('span', null, '我的模板'),
+            h('input', {
+              type: 'text',
+              placeholder: '模板名称',
+              value: dialog.name ?? '',
+              style: { flex: 1 },
+              onChange: (event) => setDialog((current) => ({ ...current, name: event.target.value })),
+            }),
+            h('button', {
+              className: 'ap-tool',
+              onClick: () => {
+                const label = String(dialog.name ?? '').trim()
+                const text = String(syntax ?? '').trim()
+                if (!label) { notify(tr('给模板起个名字')); return }
+                if (!text) { notify(tr('语法页是空的')); return }
+                saveCustomTemplate(label, text)
+                notify(tr('已保存模板 {0}', label))
+              },
+            }, '保存当前语法')),
           h('div', { className: 'ap-tmpl' },
+            customTemplates.length > 0
+              ? h('div', { className: 'ap-tmpl-group' },
+                h('div', { className: 'ap-tmpl-head' }, '我的模板'),
+                customTemplates.map((entry) => h('div', { className: 'ap-run-row', key: `${entry.label}-${entry.at}` },
+                  h('button', {
+                    className: 'ap-tmpl-item',
+                    title: entry.syntax,
+                    onClick: () => insertSyntax(entry.syntax),
+                  },
+                  h('span', { className: 'ap-tmpl-label' }, entry.label),
+                  h('code', { className: 'ap-tmpl-code' }, entry.syntax.split('\n')[0])),
+                  h('button', { className: 'ap-tool', onClick: () => removeCustomTemplate(entry.label, entry.at) }, '删除'))))
+              : null,
             TEMPLATE_GROUPS.map((group) => h('div', { className: 'ap-tmpl-group', key: group },
               h('div', { className: 'ap-tmpl-head' }, tr(group)),
               SYNTAX_TEMPLATES
@@ -10552,17 +10510,29 @@ let ITEM_CSV_PENDING = null
           },
           runHistory.length === 0
             ? h('div', { className: 'ap-hint' }, tr('这次会话还没有运行过分析。'))
-            : h('div', { className: 'ap-runs' },
-              runHistory.map((entry) => h('div', { className: 'ap-run-row', key: `${entry.runId}-${entry.at}` },
-                h('span', { className: 'ap-run-when' }, tr('运行 {0}', String(entry.runId))),
-                h('span', { className: 'ap-run-title' }, entry.title ? tr(entry.title) : tr('（未命名）')),
-                h('code', { className: 'ap-run-syntax' }, String(entry.text).split('\n')[0].slice(0, 60)),
+            : h('div', null,
+              h('div', { className: 'ap-row' },
                 h('span', { className: 'ap-grow' }),
-                h('button', { className: 'ap-tool', onClick: () => insertSyntax(entry.text, { replace: true }) }, '插入语法'),
+                h('button', { className: 'ap-tool', onClick: exportRunHistory }, '导出全部'),
                 h('button', {
                   className: 'ap-tool',
-                  onClick: () => { setDialog(null); void run(entry.text, entry.persist === true, entry.title) },
-                }, '重跑')))))
+                  onClick: () => { if (window.confirm(tr('清空全部运行历史？'))) clearRunHistory() },
+                }, '清空历史')),
+              h('div', { className: 'ap-runs' },
+                runHistory.map((entry) => h('div', { className: 'ap-run-row', key: `${entry.runId}-${entry.at}` },
+                  h('span', { className: 'ap-run-when' }, tr('运行 {0}', String(entry.runId))),
+                  h('span', { className: 'ap-run-title' }, entry.title ? tr(entry.title) : tr('（未命名）')),
+                  h('code', { className: 'ap-run-syntax' }, String(entry.text).split('\n')[0].slice(0, 60)),
+                  h('span', { className: 'ap-grow' }),
+                  h('button', { className: 'ap-tool', onClick: () => insertSyntax(entry.text, { replace: true }) }, '插入语法'),
+                  h('button', {
+                    className: 'ap-tool',
+                    onClick: () => { setDialog(null); void run(entry.text, entry.persist === true, entry.title) },
+                  }, '重跑'),
+                  h('button', {
+                    className: 'ap-tool',
+                    onClick: () => removeRunHistory(entry.runId, entry.at),
+                  }, '删除'))))))
           : null,
         dialog?.kind === 'import'
           ? h(ImportDialog, {
@@ -11042,18 +11012,24 @@ let ITEM_CSV_PENDING = null
         dialog?.kind === 'tableedit'
           ? h(TableEditDialog, {
             item: dialog.item,
-            edits: tableEdits[dialog.item.id] ?? null,
-            onSave: (next) => {
-              setTableEdits((current) => ({ ...current, [dialog.item.id]: next }))
-              setDialog(null)
+            edits: dialog.item.table?.edits ?? null,
+            onSave: async (next) => {
+              try {
+                const value = await api('api/tableEdit', { sessionId, id: dialog.item.id, edits: next })
+                setSt(stateOf(value))
+                setDialog(null)
+              } catch (error) {
+                notify(error.message)
+              }
             },
-            onReset: () => {
-              setTableEdits((current) => {
-                const copy = { ...current }
-                delete copy[dialog.item.id]
-                return copy
-              })
-              setDialog(null)
+            onReset: async () => {
+              try {
+                const value = await api('api/tableEdit', { sessionId, id: dialog.item.id, edits: null })
+                setSt(stateOf(value))
+                setDialog(null)
+              } catch (error) {
+                notify(error.message)
+              }
             },
             onClose: () => setDialog(null),
           })
@@ -11551,113 +11527,6 @@ let ITEM_CSV_PENDING = null
             : '把对方文件的个案追加到当前数据末尾（ADD FILES）。'))
     }
 
-    // The viewer body for a data file clicked in the Files panel: hand the path
-    // over, reveal the workbench, and retire the tab better-sidebar minted so
-    // the file does not appear twice.
-    function FileHandoff({ ctx, store, scope, path, title }) {
-      const closeRef = useRef(null)
-      // useLayoutEffect, not useEffect: the handoff tab has to be gone in the
-      // same commit that mounted it, before the browser paints the chip.
-      useLayoutEffect(() => {
-        const sessionId = scope?.sessionId
-        if (!sessionId || !path) return undefined
-        requestFileHandoff(sessionId, path)
-        const service = ctx?.betterSidebar
-        try {
-          service?.openTab?.({ type: 'analytics', title: '统计分析', id: 'analytics', target: 'right' })
-        } catch { /* the panel opens on its own the next time it is shown */ }
-        // The tab better-sidebar minted has to go: the file now lives in the
-        // panel. `editor:<path>` is only the id of one open path, though — a
-        // path click goes through the native surface as a resource address, so
-        // ask the sidebar-right controller which tab holds this path.
-        // Cordis guards `ctx.<service>` behind the plugin's inject list and throws
-        // `cannot get property "sidebarRight" without inject`; `ctx.get` is the
-        // unguarded reader, which is how better-sidebar itself reaches it.
-        const nativeColumn = () => (typeof ctx?.get === 'function' ? ctx.get('sidebarRight') : undefined)
-        // Every retry sees the same tab until the sidebar drops it; asking twice
-        // would be a second close of a live tab, so remember what we closed.
-        const closedIds = new Set()
-        const closeMine = () => {
-          let closed = false
-          // Reading a service we did not inject is the one call cordis may
-          // refuse, so the whole probe sits inside the guard.
-          try {
-            const sidebarRight = nativeColumn()
-            const tabs = sidebarRight?.tabsIn?.(sessionId) ?? []
-            // TabRecord carries id / kind / title only — no address or path — so
-            // the file is recognised by its basename as well as by the full path.
-            const base = path.slice(path.lastIndexOf('/') + 1)
-            for (const tab of tabs) {
-              const id = tab?.id ?? tab?.tabId
-              if (!id) continue
-              const fields = [tab.address, tab.params?.path, tab.params?.address, tab.params?.title, tab.title, String(id)]
-                .filter((value) => typeof value === 'string')
-              if (fields.some((value) => value.includes('analytics'))) continue
-              const mine = fields.some((value) => value === path
-                || value.includes(path)
-                || value === base
-                || value.endsWith('/' + base))
-              if (!mine || closedIds.has(id)) continue
-              closedIds.add(id)
-              if (typeof sidebarRight.closeIn === 'function') sidebarRight.closeIn(sessionId, id)
-              else sidebarRight.close?.(id)
-              closed = true
-            }
-          } catch { /* no sidebarRight, or the tab is not in that column */ }
-          if (closed) return
-          for (const id of [`editor:${path}`, `file:${path}`]) {
-            try { service?.closeTab?.(id, { sessionId }) } catch { /* already closed */ }
-          }
-        }
-        // Last resort: the native tab's own close control. Both ids above are
-        // guesses about how the surface names a resource tab, so if the tab is
-        // still on screen, click the X of the tab whose title is this file.
-        const closeViaDom = () => {
-          try {
-            const name = title ?? basenameOf(path)
-            if (!name) return
-            const leaves = Array.from(document.querySelectorAll('span,div'))
-              .filter((node) => node.children.length === 0 && node.textContent.trim() === name)
-            const isTabElement = (node) => {
-              const token = String(node.className).split(/\s+/).find((part) => /_tab(Active)?$/.test(part))
-              return Boolean(token) && !/Title|Close|List|Bar|Strip|Badge|Body|Content/.test(String(node.className))
-            }
-            for (const leaf of leaves) {
-              let tab = leaf.parentElement
-              while (tab && !isTabElement(tab)) tab = tab.parentElement
-              if (!tab) continue
-              const button = tab.querySelector('[class*="tabClose"], [aria-label*="关闭"], [title*="关闭"], button')
-              if (button) {
-                button.click()
-                return
-              }
-            }
-          } catch { /* the tab is already gone, or the shell markup moved */ }
-        }
-        // Closing our own tab unmounts this component, so do it after the
-        // handoff is queued and the panel has been asked to appear.
-        closeRef.current = closeMine
-        // Close right away — inside the mounting commit — so the chip is never
-        // painted. The page store may still be recording the tab at that point,
-        // hence the retries; the closing tab unmounts this component, so the
-        // timers only matter when the first attempt missed.
-        closeMine()
-        const first = window.setTimeout(closeMine, 60)
-        const second = window.setTimeout(closeMine, 320)
-        const third = window.setTimeout(closeViaDom, 1200)
-        return () => {
-          window.clearTimeout(first)
-          window.clearTimeout(second)
-          window.clearTimeout(third)
-        }
-      }, [ctx, store, scope, path])
-      return h('div', { className: 'ap-root' },
-        h('div', { className: 'ap-empty' },
-          h('div', null, tr('已交给「统计分析」打开 {0}。', title ?? basenameOf(path))),
-          h('div', { className: 'ap-hint' }, '这个中转标签应该会自动关闭；没关掉就点下面的按钮。'),
-          h('div', null, h('button', { className: 'ap-tool', onClick: () => closeRef.current?.() }, '关闭这个标签页'))))
-    }
-
     // A picture belongs to a table, and guessing that from titles gets it wrong
     // the moment two procedures mention the same variable. The dialog therefore
     // offers the tables already in the output: pick one and the exporter puts
@@ -11932,12 +11801,12 @@ let ITEM_CSV_PENDING = null
     }
 
     // Data files that only a statistics tool can make sense of. Clicking one in
-    // the Files panel opens this workbench on it instead of the text viewer,
-    // and every file gets its own workspace (`file-<hash>`), so two open
-    // datasets never share a workspace. `.csv`/`.xlsx` are deliberately NOT
-    // claimed: a user may well want to read those as text, and the analytics
-    // panel also imports them from its own 打开 dialog.
-    const DATA_VIEWER_EXTS = ['sav', 'por', 'sys', 'dta']
+    // the Files panel opens this workbench through the official right sidebar,
+    // and every file gets its own workspace so two open datasets never share one.
+    // `.csv`/`.xlsx` stay with the text viewer on purpose.
+    const DATA_VIEWER_EXTS = new Set(['sav', 'por', 'sys', 'dta'])
+    const RIGHT_TAB_ID = 'dsh-analytics-pspp'
+    const RIGHT_TAB_KIND = 'analytics'
     const fileKey = (path) => {
       let hash = 0x811c9dc5
       for (let index = 0; index < path.length; index += 1) {
@@ -11946,16 +11815,126 @@ let ITEM_CSV_PENDING = null
       }
       return hash.toString(16).padStart(8, '0')
     }
+    function decodeResourceFile(address) {
+      if (typeof address !== 'string' || !address.startsWith('dsh-resource://file/')) return null
+      try {
+        const end = address.search(/[?#]/)
+        const raw = address.slice('dsh-resource://file/'.length, end === -1 ? undefined : end)
+        const [scope, ...rest] = raw.split('/')
+        if (scope === 'session') {
+          const [id, ...segments] = rest
+          if (!id || segments.length === 0) return null
+          return { sessionId: decodeURIComponent(id), path: segments.map(decodeURIComponent).join('/') }
+        }
+        if (scope === 'absolute') {
+          const unc = rest[0] === '' && rest.length > 1
+          const segments = (unc ? rest.slice(1) : rest).map(decodeURIComponent)
+          if (segments.length === 0 || segments[0] === '') return null
+          const path = unc ? '//' + segments.join('/') : (segments[0].includes(':') ? segments.join('/') : '/' + segments.join('/'))
+          return { sessionId: null, path }
+        }
+      } catch { /* malformed percent escape */ }
+      return null
+    }
+    function dataFileAddress(address) {
+      const file = decodeResourceFile(address)
+      if (!file) return null
+      const ext = file.path.slice(file.path.lastIndexOf('.') + 1).toLowerCase()
+      return DATA_VIEWER_EXTS.has(ext) ? file : null
+    }
+    function sessionFilePath(sessionId, path) {
+      let normalized = String(path ?? '').replaceAll(String.fromCharCode(92), '/')
+      while (normalized.startsWith('./')) normalized = normalized.slice(2)
+      const encode = (segment) => encodeURIComponent(segment).replace(/%3A/gi, ':')
+      return 'dsh-resource://file/session/' + encode(sessionId) + '/' + normalized.split('/').map(encode).join('/')
+    }
+    function fileDocId(sessionId, path) {
+      return 'file-' + fileKey(String(sessionId ?? '') + '|' + String(path ?? ''))
+    }
+    function AnalyticsTabTitle({ useTabInfo }) {
+      const info = typeof useTabInfo === 'function' ? useTabInfo() : null
+      const tab = info?.tab
+      const params = tab?.navigation?.params
+      if (params && typeof params.title === 'string' && params.title) return params.title
+      const file = decodeResourceFile(tab?.contentId)
+      return file ? (basenameOf(file.path) || tr('统计分析')) : tr('统计分析')
+    }
+    function AnalyticsTabBody(props) {
+      const { ctx, sessionId } = props
+      const info = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
+      const native = info?.tab
+      if (!native) return h(App, { ctx, scope: props.scope, tab: props.tab, visible: props.visible !== false })
+      const raw = native.navigation?.params
+      const params = raw && typeof raw === 'object' ? raw : {}
+      const file = dataFileAddress(native.contentId)
+      const tabSession = file?.sessionId ?? sessionId
+      if (file) {
+        return h(App, {
+          ctx,
+          scope: { sessionId: tabSession },
+          tab: {
+            path: file.path,
+            meta: {
+              docId: fileDocId(tabSession, file.path),
+              fromViewer: true,
+              openPath: file.path,
+              ...(params.import ? { import: params.import } : {}),
+            },
+          },
+          visible: native.visible !== false,
+        })
+      }
+      return h(App, {
+        ctx,
+        scope: { sessionId: tabSession },
+        tab: {
+          path: typeof params.path === 'string' ? params.path : '',
+          meta: {
+            ...(params.docId ? { docId: String(params.docId) } : {}),
+            ...(params.openPath ? { openPath: String(params.openPath) } : {}),
+            ...(params.import ? { import: params.import } : {}),
+          },
+        },
+        visible: native.visible !== false,
+      })
+    }
+    function analyticsTabDefinition() {
+      return {
+        id: RIGHT_TAB_ID,
+        kind: RIGHT_TAB_KIND,
+        multiple: true,
+        keepMounted: true,
+        priority: 'extension',
+        patterns: ['*.sav', '*.por', '*.sys', '*.dta'],
+        canOpen: (address) => dataFileAddress(address) !== null,
+        title: (address) => {
+          const file = decodeResourceFile(address)
+          return file ? (basenameOf(file.path) || tr('统计分析')) : tr('统计分析')
+        },
+        guide: [{
+          id: 'analytics',
+          order: 40,
+          title: () => tr('统计分析'),
+          description: () => tr('统计分析工作台（内置 GNU PSPP 引擎）：与左侧「统计分析」面板是同一份数据、同一个引擎'),
+          icon: (iconProps) => ICON_LINE(iconProps?.size || 16),
+        }],
+      }
+    }
+    function closeAnalyticsTab(sessionId, tab) {
+      const file = dataFileAddress(tab?.contentId)
+      if (!file) return
+      const docId = fileDocId(file.sessionId ?? sessionId, file.path)
+      api('api/close', { sessionId: docId }).catch(() => { /* the tab is gone either way */ })
+    }
 
     return {
       // `slots` is the sidebar shell: the left column's panel list and the main
       // area are slots, not services. The harness' own settings page is
       // deliberately left alone — this plugin's knobs live in its own 设置 menu.
-      inject: ['betterSidebar', 'slots'],
+      inject: ['slots'],
       apply(ctx) {
-        // The tab label and the data-file viewer title are drawn by the sidebar,
-        // not by the panel's element factory, so the dictionary is loaded up
-        // front instead of waiting for a panel to mount.
+        // The tab label is drawn by the sidebar, not by the panel's element
+        // factory, so the dictionary is loaded up front.
         api('api/settings')
           .then((payload) => (payload?.settings?.uiLanguage === 'en'
             ? api('api/locale?lang=en').then((dict) => {
@@ -11965,21 +11944,12 @@ let ITEM_CSV_PENDING = null
             : null))
           .catch(() => { /* the panel will ask again when it opens */ })
         if (ctx.slots) {
-          // Deliberately NOT registered in `settings.section`: the knobs belong
-          // to this workbench (编辑 → 设置…), and a second copy in the harness'
-          // settings page meant two places to look and two ways to get it wrong.
           // The left column's global panel list — the same rows 免费搜索, SSH and
-          // 上下文洞察 sit in. A better-sidebar tab lives in the right column and
-          // the bottom workbench: without this registration the workbench cannot
-          // be reached from the place a user actually looks, and a collapsed
-          // bottom panel leaves no visible entry at all.
+          // 上下文洞察 sit in.
           ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
             name: 'sidebar.panellist',
             id: 'analytics',
             order: 60,
-            // Both entries open the same workbench, so they deliberately share
-            // one name: the user asked for the plain "统计分析" here rather than
-            // a row that advertises which half of the screen it lives in.
             label: () => tr('统计分析'),
           }, () => ICON_LINE(16)))
           ctx.slots.inject('main', () => ctx.slots.register({
@@ -11987,50 +11957,34 @@ let ITEM_CSV_PENDING = null
             key: 'analytics',
           }, () => h(App, { ctx, visible: true })))
         }
-        if (!ctx.betterSidebar) return
-        ctx.effect(() => ctx.betterSidebar.registerFileViewer({
-          id: 'analytics:data',
-          title: () => tr('统计分析 · 数据文件'),
-          icon: (size) => ICON_LINE(size || 16),
-          exts: DATA_VIEWER_EXTS,
-          priority: 5,
-          fetchStrategy: 'none',
-          // The viewer tab IS the workbench: no extra tab, and the file's
-          // workspace is keyed by the path so reopening it restores the data.
-          component: (props) => h(FileHandoff, {
-            ctx: props.ctx,
-            store: props.store,
-            scope: props.scope,
-            path: props.path,
-            title: props.title,
-          }),
-        }))
-        ctx.effect(() => ctx.betterSidebar.registerTab({
-          id: 'analytics',
-          title: () => tr('统计分析'),
-          description: () => tr('统计分析工作台（内置 GNU PSPP 引擎）：与左侧「统计分析」面板是同一份数据、同一个引擎'),
-          icon: (size) => ICON_LINE(size || 16),
-          // One tab per open data file (SPSS opens a Data Editor per file);
-          // the primary tab is deduped under 'primary'.
-          single: false,
-          dedupeKey: (tab) => tab?.meta?.docId ?? 'primary',
-          order: 30,
-          // Greyed out in better-sidebar's "+" menu unless the session runs the
-          // 统计分析 preset: without it the agent cannot see the pspp_* tools,
-          // so opening a fresh tab from the menu is the wrong move. null means
-          // the host told us nothing (old host, test context) — stay available.
-          available: (tabCtx, tabScope) => {
-            const value = sessionPreset(tabCtx ?? ctx, tabScope?.sessionId)
-            return value === null || value === 'analytics'
-          },
-          onClose: (tab) => {
-            const docId = tab?.meta?.docId
-            if (!docId) return
-            // Free the host workspace of a closed tab (its dataset and runs).
-            api('api/close', { sessionId: docId }).catch(() => { /* the tab is gone either way */ })
-          },
-          component: (props) => h(App, props),
-        }))
+        if (!ctx.slots || typeof ctx.inject !== 'function') return
+        ctx.inject(['sidebarRightTabs'], (sctx) => {
+          sctx.effect(() => {
+            const disposeType = sctx.sidebarRightTabs.register(analyticsTabDefinition())
+            const disposeBody = ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+              name: 'sidebar.right.pane.tab',
+              key: RIGHT_TAB_ID,
+              inject: (sessionId) => ({ ctx, sessionId }),
+            }, AnalyticsTabBody))
+            const disposeTitle = ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+              name: 'sidebar.right.pane.tab.title',
+              key: RIGHT_TAB_ID,
+            }, AnalyticsTabTitle))
+            let disposeClose = () => {}
+            try {
+              const right = typeof sctx.get === 'function' ? sctx.get('sidebarRight') : undefined
+              if (typeof right?.registerCloseHandler === 'function') {
+                disposeClose = right.registerCloseHandler(RIGHT_TAB_KIND, closeAnalyticsTab)
+              }
+            } catch { /* older host or no right service */ }
+            return () => {
+              disposeClose()
+              disposeTitle()
+              disposeBody()
+              disposeType()
+            }
+          }, 'analytics: right sidebar tab')
+        })
       },
     }
   },

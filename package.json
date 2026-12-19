@@ -23,13 +23,11 @@
     "engine",
     "README.md",
     "LICENSE",
-    "NOTICE",
-    "scripts",
-    "docs"
+    "NOTICE"
   ],
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.0"
+    "dsh": ">=0.2.2-rc.1 <0.4.0"
   },
   "dsh": {
     "bundle": {
@@ -39,18 +37,8 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation",
-        "dsh-better-sidebar"
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
       ]
-    }
-  },
-  "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.5",
-    "dsh-better-sidebar": "^0.28.0"
-  },
-  "peerDependenciesMeta": {
-    "dsh-better-sidebar": {
-      "optional": true
     }
   },
   "license": "MIT",
@@ -62,15 +50,14 @@
     "pack": "node scripts/pack.mjs --with-engine",
     "engine:fetch": "node scripts/fetch-engine.mjs",
     "pack:portable": "node scripts/pack.mjs",
-    "doctor": "dsh-plugin doctor .",
-    "verify:pack": "dsh-plugin verify . --no-mount"
+    "doctor": "npx --yes dsh-plugin-toolkit@latest doctor .",
+    "verify:pack": "npx --yes dsh-plugin-toolkit@latest verify . --no-mount"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/qzhengpyuan/dsh-analytics.git"
   },
   "devDependencies": {
-    "dsh-plugin-toolkit": "^0.20.3",
     "jsdom": "^26.1.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

@@ -3,10 +3,8 @@
  * so there is nothing to import — the bundle is evaluated against a fake loader
  * the way the host evaluates it, then the tab it registers is rendered in jsdom.
  *
- * This is the shape dsh-plugin-toolkit's testkit uses for slot panels. Ours
- * registers a better-sidebar tab instead of a slot, so the harness below does
- * the same three things by hand: a loader, a context with the services the
- * plugin declares, and a real React root.
+ * The harness below does the same three things by hand: a loader, a context
+ * with the services the plugin declares, and a real React root.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -57,25 +55,37 @@ function loadBundle(file) {
   })
 }
 
-const registered = { tabs: [], viewers: [], settings: [], panels: [], main: [] }
+const registered = { tabs: [], titles: [], settings: [], panels: [], main: [] }
 function makeContext() {
+  const rightService = {
+    registerCloseHandler() { return () => {} },
+  }
   const services = {
-    betterSidebar: {
-      registerTab(definition) { registered.tabs.push(definition); return () => {} },
-      registerFileViewer(definition) { registered.viewers.push(definition); return () => {} },
-      openTab() {},
-      closeTab() {},
+    sidebarRightTabs: {
+      register(definition) { registered.tabs.push(definition); return () => {} },
     },
+    sidebarRight: rightService,
     slots: {
       inject(name, run) {
         assert.ok(
-          ['sidebar.panellist', 'main'].includes(name),
+          ['sidebar.panellist', 'main', 'sidebar.right.pane.tab', 'sidebar.right.pane.tab.title'].includes(name),
           `unexpected slot: ${name}`,
         )
         run()
         return () => {}
       },
       register(definition, component) {
+        if (definition.name === 'sidebar.right.pane.tab') {
+          const tab = registered.tabs.find((entry) => entry.id === definition.key)
+          assert.ok(tab, `tab body registered before its type: ${definition.key}`)
+          tab.component = component
+          tab.bodyDefinition = definition
+          return () => {}
+        }
+        if (definition.name === 'sidebar.right.pane.tab.title') {
+          registered.titles.push({ ...definition, component })
+          return () => {}
+        }
         const bucket = definition.name === 'sidebar.panellist' ? registered.panels
           : definition.name === 'main' ? registered.main
             : registered.settings
@@ -88,6 +98,7 @@ function makeContext() {
   const ctx = {
     ...services,
     get: (name) => services[name],
+    inject(deps, run) { run(ctx); return () => {} },
     effect(run) { const off = run(); return () => { if (typeof off === 'function') off() } },
     on() { return () => {} },
     logger: { info() {}, warn() {}, error() {}, debug() {} },
@@ -96,26 +107,30 @@ function makeContext() {
 }
 
 const plugin = loadBundle(join(root, 'client.js'))
-assert.deepEqual(plugin.inject, ['betterSidebar', 'slots'], 'the plugin must declare every service it reads')
+assert.deepEqual(plugin.inject, ['slots'], 'the plugin must declare every service it reads')
 
 const ctx = makeContext()
 // A plugin body must survive a context whose services were not injected yet.
-assert.doesNotThrow(() => plugin.apply({ ...ctx, betterSidebar: undefined, slots: undefined, get: () => undefined }), 'apply must not throw without the services')
+assert.doesNotThrow(() => plugin.apply({ ...ctx, slots: undefined, get: () => undefined, inject: undefined }), 'apply must not throw without the services')
 
 plugin.apply(ctx)
 assert.equal(registered.tabs.length, 1, 'exactly one tab is registered')
-assert.equal(registered.tabs[0].id, 'analytics')
-assert.equal(registered.viewers.length, 1, 'exactly one data-file viewer is registered')
+assert.equal(registered.tabs[0].id, 'dsh-analytics-pspp')
+assert.equal(registered.tabs[0].kind, 'analytics')
+assert.equal(registered.tabs[0].multiple, true, 'each open gets its own tab')
+assert.equal(registered.tabs[0].keepMounted, true, 'switching tabs keeps the workbench state')
+assert.deepEqual(registered.tabs[0].patterns, ['*.sav', '*.por', '*.sys', '*.dta'])
+assert.equal(typeof registered.tabs[0].canOpen, 'function')
+assert.equal(registered.tabs[0].canOpen('dsh-resource://file/session/s1/data.sav'), true)
+assert.equal(registered.tabs[0].canOpen('dsh-resource://file/session/s1/readme.md'), false)
+assert.equal(registered.titles.length, 1, 'the tab chip reads the per-tab title')
+assert.equal(registered.titles[0].key, 'dsh-analytics-pspp')
 // The harness settings page is deliberately left alone: the knobs belong to
 // the workbench's own 设置 menu, and a second copy in 设置 → 插件 meant two
 // places to look for the same value.
 assert.equal(registered.settings.length, 0, 'no page is added to the harness settings')
-assert.equal(registered.viewers[0].id, 'analytics:data')
-assert.deepEqual(registered.viewers[0].exts, ['sav', 'por', 'sys', 'dta'])
 
 // The left column's global panel list is the entry a user actually looks for.
-// A better-sidebar tab alone stays invisible while the bottom panel is
-// collapsed, which is exactly how the workbench went missing after a restart.
 assert.equal(registered.panels.length, 1, 'one row in the left global panel list')
 assert.equal(registered.panels[0].id, 'analytics')
 assert.equal(registered.panels[0].order, 60)
@@ -157,39 +172,20 @@ assert.equal(container.querySelector('.ap-doctabs'), null, 'an empty workbench s
 
 await act(async () => { clientRoot.unmount() })
 
-// The Files-panel viewer hands the path over and must retire its own tab. The
-// close went wrong twice for two different reasons (the service read threw, and
-// the tab record carries a title but no path), so this asserts the outcome.
-const closed = []
-const handoffCtx = makeContext()
-handoffCtx.get = (name) => (name === 'sidebarRight'
-  ? {
-    tabsIn: () => [{ id: 'tab2', kind: 'editor', title: 'demo.sav' }, { id: 'tab3', kind: 'analytics', title: '统计分析' }],
-    closeIn: (sessionId, id) => { closed.push({ sessionId, id }) },
-    close: (id) => { closed.push({ id }) },
-  }
-  : undefined)
-window.__analyticsHandoff = null
-const viewer = registered.viewers[0].component
-const viewerHost = window.document.createElement('div')
-window.document.body.appendChild(viewerHost)
-const viewerRoot = createRoot(viewerHost)
-await act(async () => {
-  viewerRoot.render(React.createElement(viewer, {
-    ctx: handoffCtx,
-    store: props.store,
-    scope: { sessionId: 'session-test', cwd: '/tmp' },
-    path: '/tmp/demo.sav',
-    title: 'demo.sav',
-  }))
-  await new Promise((resolve) => setTimeout(resolve, 50))
-})
-// Timers scheduled by the effect run outside act: let the 120 ms close land.
-await new Promise((resolve) => setTimeout(resolve, 400))
-assert.match(viewerHost.textContent, /已交给「统计分析」打开/, 'the viewer says where the file went')
-assert.deepEqual(closed, [{ sessionId: 'session-test', id: 'tab2' }],
-  'the handoff closes the editor tab and leaves the analytics tab alone')
-await act(async () => { viewerRoot.unmount() })
+// Official right-sidebar slots: the body receives the file resource address
+// through useTabInfo(), keys a per-file workspace, and the title slot prefers
+// the opener's params.title over the address basename.
+{
+  const titleFromAddress = registered.titles[0].component({
+    useTabInfo: () => ({ tab: { contentId: 'dsh-resource://file/session/s1/%E6%95%B0%E6%8D%AE.sav', navigation: { params: {} } } }),
+  })
+  assert.equal(titleFromAddress, '数据.sav', 'the title slot decodes the resource basename')
+  const titleFromParams = registered.titles[0].component({
+    useTabInfo: () => ({ tab: { contentId: 'sidebar://analytics', navigation: { params: { title: '我的数据' } } } }),
+  })
+  assert.equal(titleFromParams, '我的数据', 'an explicit opener title wins')
+  assert.equal(typeof registered.tabs[0].component, 'function', 'the resource tab body is registered')
+}
 
 // The harness settings page must stay free of a 统计分析 page: the knobs live
 // in the panel's own menu now, and two copies of one value is how a user ends
@@ -199,10 +195,9 @@ assert.ok(!bundleSource.includes("inject('settings.section'"), 'no page is regis
 // A refused write leaves a mark in the status bar, because a toast that faded
 // five seconds ago cannot answer "did somebody overwrite my data".
 assert.match(bundleSource, /ap-status-conflicts/, 'the status bar can show a conflict count')
-// The right panel's tab is the same workbench as the left row, so it wears the
-// same outline glyph instead of the product badge.
-const tabIcon = registered.tabs[0].icon(16)
-assert.equal(tabIcon.props.viewBox, '0 0 16 16', 'the sidebar tab icon is 16-unit line art too')
+// The right panel's guide entry wears the same outline glyph as the left row.
+const tabIcon = registered.tabs[0].guide[0].icon({ size: 16 })
+assert.equal(tabIcon.props.viewBox, '0 0 16 16', 'the sidebar guide icon is 16-unit line art too')
 assert.equal(tabIcon.props.fill, 'none')
 assert.equal(tabIcon.props.stroke, 'currentColor')
 // A refused write is a question, not a lost edit: the three answers and the
@@ -250,8 +245,7 @@ assert.equal(hooks.pathJoin('C:\\', 'a.sav'), 'C:\\a.sav', 'joining at a drive r
 assert.equal(hooks.pathJoin('/tmp/数据', 'a.sav'), '/tmp/数据/a.sav')
 
 // Agent preset (0.47.0): the panel works without the 统计分析 preset, but the
-// agent cannot see the pspp_* tools, so the panel says so and better-sidebar
-// greys the "+" entry out. The only source is the host projection; anything it
+// agent cannot see the pspp_* tools, so the panel says so. The only source is the host projection; anything it
 // cannot answer is "unknown" and must change nothing.
 assert.equal(hooks.sessionPreset({ sessions: { projectionValues: () => ({ agentPreset: 'analytics' }) } }, 's1'), 'analytics')
 assert.equal(hooks.sessionPreset({ sessions: { projectionValues: () => ({}) } }, 's1'), null,
@@ -303,15 +297,9 @@ assert.equal(
 )
 
 const tabDefinition = registered.tabs[0]
-assert.equal(typeof tabDefinition.available, 'function', 'better-sidebar can grey the + entry out')
-const availableWith = (preset) => tabDefinition.available(
-  { sessions: { projectionValues: () => (preset === undefined ? undefined : { agentPreset: preset }) } },
-  { sessionId: 's1' },
-)
-assert.equal(availableWith('analytics'), true, 'the panel stays available under its own preset')
-assert.equal(availableWith('other'), false, 'another preset greys the + entry out')
-assert.equal(availableWith(undefined), true, 'an unknown preset leaves the menu unchanged')
-assert.equal(tabDefinition.available({}, { sessionId: 's1' }), true, 'an old host without ctx.sessions stays available')
+assert.equal(typeof tabDefinition.guide[0].title, 'function')
+assert.equal(tabDefinition.guide[0].title(), '统计分析')
+assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D%AE.sav'), '数据.sav')
 
 // The notice bar: present (and still a working panel) on another preset, absent
 // under the right one, and dismissible for good.
@@ -2478,16 +2466,6 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   globalThis.fetch = window.fetch
   assert.throws(() => hooks.stateOf({ ok: true }), /形状不认识/, 'an unrecognisable answer is reported')
   assert.equal(hooks.stateOf({ ok: true, state: bareState }).id, 'session-test', 'the wrapped shape still wins')
-  // Several PSPP tabs each hold their own dataset, so a tab has to be named
-  // after the file it loaded; the primary tab keeps the plugin's own title.
-  const renamed = []
-  const service = { updateTab: (id, patch) => { renamed.push([id, patch.title]) } }
-  assert.equal(hooks.renameDocTab(service, 'session-test~7', 'session-test', 'sixty.csv'), true)
-  assert.deepEqual(renamed, [['analytics:session-test~7', 'sixty.csv']], 'the tab carries the dataset name')
-  assert.equal(hooks.renameDocTab(service, 'session-test', 'session-test', 'sixty.csv'), false, 'the primary tab is left alone')
-  assert.equal(hooks.renameDocTab(service, 'session-test~8', 'session-test', null), false, 'no dataset name, no rename')
-  assert.equal(hooks.renameDocTab({ updateTab: () => { throw new Error('tab strip broke') } }, 'session-test~9', 'session-test', 'a.sav'), false,
-    'a tab strip that throws must not fail the open')
   await act(async () => { bareRoot.unmount() })
   console.log('ok  the state envelope is read either way and refuses anything else')
 }

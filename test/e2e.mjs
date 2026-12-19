@@ -1,5 +1,5 @@
 /**
- * 真浏览器端到端用例。
+ * 真浏览器端到端用例（PLAN §3.1）。
  *
  * `test/client.mjs` runs the panel in jsdom: it proves which requests go out and
  * which strings are on screen, but nothing about layout. The 0.30.0 「菜单点不开」
@@ -12,8 +12,8 @@
  *   - one `node:http` server: the harness page, the vendored React (the production
  *     CommonJS builds, wrapped in a five-line module registry) and the real
  *     `client.js` bundle, unchanged;
- *   - a fake host context with only what the bundle declares (`betterSidebar`,
- *     `slots`) plus an always-allow `connection`, so the real `lib/routes.js`
+ *   - a fake host context with only what the bundle declares (`slots`, the
+ *     official `sidebarRightTabs` seat) plus an always-allow `connection`, so the real `lib/routes.js`
  *     handler answers `/analytics/api/*` against the real workspace registry and
  *     the bundled PSPP engine;
  *   - a 480px wide page — the sidebar width the panel really gets.
@@ -145,8 +145,8 @@ const PRELUDE = [
   '})();',
 ].join('\n')
 // ── the harness page ─────────────────────────────────────────────────────────
-// The panel is what a sidebar tab renders, so the harness does the four things
-// better-sidebar does: hand over a context with the declared services, register
+// The panel is what a right-sidebar tab renders, so the harness does the four things
+// the official sidebar does: hand over a context with the declared services, register
 // what the bundle registers, mount the tab component, and get out of the way.
 const HARNESS = [
   '(function () {',
@@ -160,27 +160,35 @@ const HARNESS = [
   '  const plugin = descriptor.factory(window.__require);',
   '  const registered = [];',
   '  const services = {',
-  '    betterSidebar: {',
-  '      registerTab(definition) { registered.push({ kind: "tab", definition }); return () => {}; },',
-  '      registerFileViewer(definition) { registered.push({ kind: "viewer", definition }); return () => {}; },',
-  '      openTab() {}, closeTab() {},',
+  '    sidebarRightTabs: {',
+  '      register(definition) { registered.push({ kind: "tab", definition }); return () => {}; },',
+  '    },',
+  '    sidebarRight: {',
+  '      registerCloseHandler() { return () => {}; },',
   '    },',
   '    slots: {',
   '      inject(name, run) { run(); return () => {}; },',
-  '      register(definition, component) { registered.push({ kind: definition.name, definition, component }); return () => {}; },',
+  '      register(definition, component) {',
+  '        if (definition.name === "sidebar.right.pane.tab") {',
+  '          const tab = registered.find((row) => row.kind === "tab" && row.definition.id === definition.key);',
+  '          if (tab) tab.definition.component = component;',
+  '        }',
+  '        registered.push({ kind: definition.name, definition, component }); return () => {};',
+  '      },',
   '    },',
   '    locale: { register() { return () => {}; }, bind: () => (key) => key },',
   '  };',
   '  const ctx = {',
   '    ...services,',
   '    get: (name) => services[name],',
+  '    inject(deps, run) { run(ctx); return () => {}; },',
   '    effect(run) { const off = run(); return () => { if (typeof off === "function") off(); }; },',
   '    on() { return () => {}; },',
   '    logger: { info() {}, warn() {}, error() {}, debug() {} },',
   '  };',
   '  plugin.apply(ctx);',
   '  const tab = registered.find((row) => row.kind === "tab");',
-  '  if (!tab) throw new Error("the bundle registered no betterSidebar tab");',
+  '  if (!tab) throw new Error("the bundle registered no sidebar-right tab");',
   '  const ReactDOM = window.__require("react-dom/client");',
   '  const root = ReactDOM.createRoot(document.getElementById("root"));',
   '  root.render(React.createElement(tab.definition.component, {',
@@ -202,7 +210,7 @@ const PAGE = [
   '<title>dsh-analytics e2e</title>',
   '<style>',
   '  html, body { margin: 0; height: 100%; background: #fff; }',
-  // The right column of dsh-better-sidebar is 380–520 px. 480 is the width the
+  // The official right sidebar is 380–520 px. 480 is the width the
   // clipping checks below assume, so it lives in one place.
   '  #side { width: 480px; height: 100vh; overflow: hidden; }',
   '  #root { height: 100%; }',
@@ -611,4 +619,3 @@ console.log('\n截图：' + join(artifacts, 'panel.png'))
 console.log(checks + ' checks in test/e2e.mjs')
 if (process.exitCode) console.error('有失败项，临时目录保留在 ' + home)
 else await rm(home, { recursive: true, force: true })
-
