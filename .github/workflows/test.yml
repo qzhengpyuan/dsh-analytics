@@ -93,7 +93,6 @@ jobs:
           node test/charts.mjs
           node test/office.mjs
           node test/import.mjs
-          node test/poll.mjs
           node test/settings.mjs
           node test/i18n.mjs
           node test/mva.mjs
@@ -208,6 +207,7 @@ jobs:
           node test/flow.mjs
           node test/tools.mjs
           node test/weight.mjs
+          node test/poll.mjs
           # 图的几何不需要引擎，但新建数据集会落 work.sav，所以这一条跟着引擎跑。
           node test/redraw.mjs
           node test/repro.mjs
