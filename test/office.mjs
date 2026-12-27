@@ -4,7 +4,7 @@ import { inflateRawSync } from 'node:zlib'
 import assert from 'node:assert'
 
 import { buildZip, xmlEscape } from '../lib/zip.js'
-import { applyTableEdits, buildDocx, buildReportDocx, buildReportHtml, buildXlsx, cellRuns, clipMatrix, describeSources, escapeSheetName, formulaMap, imageExtent, normalizeTableEdits, pairCharts, pngSize, readableTime, sheetName, sheetXml, tableXml } from '../lib/office.js'
+import { applyTableEdits, buildDocx, buildReportDocx, buildReportHtml, buildXlsx, cellRuns, clipMatrix, describeSources, escapeSheetName, formulaMap, normalizeTableEdits, pairCharts, pngSize, readableTime, sheetName, sheetXml, tableXml } from '../lib/office.js'
 
 let checks = 0
 const failures = []
@@ -57,6 +57,12 @@ await check('buildZip round-trips names and bytes', () => {
 await check('xmlEscape removes markup and control characters', () => {
   assert.equal(xmlEscape('a<b>&"'), 'a&lt;b&gt;&amp;&quot;')
   assert.equal(xmlEscape('x\u0001y'), 'xy')
+})
+
+await check('document properties escape the title and strip control characters', () => {
+  const files = unzip(buildDocx({ title: 'A&B <x> "\u0001', items: [] }))
+  const core = files['docProps/core.xml'].toString('utf8')
+  assert.ok(core.includes('<dc:title>A&amp;B &lt;x&gt; &quot;</dc:title>'))
 })
 
 await check('buildDocx carries every table and its caption', () => {

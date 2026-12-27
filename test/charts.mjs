@@ -419,4 +419,18 @@ check('a NaN coordinate is refused at the entry point instead of being painted',
   )
 })
 
+check('chart text is XML-escaped through the shared escaper', () => {
+  const data = {
+    variables: [
+      { name: 'g', type: 'string', label: 'g<&"\u0001', missing: [], valueLabels: {} },
+      { name: 'x', type: 'numeric', label: '', missing: [], valueLabels: {} },
+    ],
+    rows: [['a<&"\u0001', 1], ['b', 2]],
+  }
+  const svg = renderSvg(buildChartModel(data, 'bar', { variable: 'x', by: 'g' }))
+  assert.ok(svg.includes('&lt;'), 'markup is escaped')
+  assert.ok(svg.includes('&amp;'), 'ampersands are escaped')
+  assert.equal(svg.includes('\u0001'), false, 'control characters are stripped')
+})
+
 console.log(`${checks} checks passed`)

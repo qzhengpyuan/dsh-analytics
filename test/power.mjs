@@ -6,7 +6,7 @@ import {
   chiSquareCritical, computePower, fCriticalValue, noncentralChiSquareUpper, noncentralFupper,
   powerTable, tCritical,
 } from '../lib/power.js'
-import { normalCdf, normalQuantile } from '../lib/dist.js'
+import { normalCdf, normalQuantile, studentP } from '../lib/dist.js'
 
 let checks = 0
 const check = (name, fn) => {
@@ -26,6 +26,7 @@ const close = (actual, expected, tolerance, what) => {
 
 check('the normal helpers agree with the table', () => {
   close(normalCdf(1.959963984540054), 0.975, 1e-6, 'Φ(1.96)')
+  close(normalCdf(1), 0.8413447460685429, 1e-9, 'Φ(1)')
   close(normalCdf(-1), 0.158655, 1e-5, 'Φ(-1)')
   close(normalQuantile(0.975), 1.959964, 1e-5, 'z(0.975)')
   close(normalQuantile(0.8), 0.841621, 1e-5, 'z(0.8)')
@@ -33,6 +34,14 @@ check('the normal helpers agree with the table', () => {
 
 check('critical values match the printed tables', () => {
   close(tCritical(62, 0.05), 1.99897, 1e-4, 't(0.975; 62)')
+  close(tCritical(1, 0.001), 636.62, 0.01, 't(0.9995; 1)')
+  for (const [df, alpha] of [[1, 0.001], [1, 0.05], [2, 0.001], [2, 0.05], [2.881, 0.05], [30, 0.001], [62, 0.05]]) {
+    const critical = tCritical(df, alpha)
+    assert.ok(Number.isFinite(critical), `tCritical(${df}, ${alpha})`)
+    close(studentP(critical, df), alpha, Math.max(alpha * 1e-6, 1e-12), `studentP(tCritical(${df}, ${alpha}), ${df})`)
+  }
+  assert.equal(tCritical(0.5, 0.05), null, 'df below one is rejected')
+  assert.equal(tCritical(1, 0), null, 'alpha outside (0, 1) is rejected')
   close(fCriticalValue(2, 50, 0.05), 3.1826, 1e-3, 'F(0.05; 2, 50)')
   close(chiSquareCritical(1, 0.05), 3.84146, 1e-4, 'χ²(0.95; 1)')
   close(chiSquareCritical(4, 0.05), 9.48773, 1e-3, 'χ²(0.95; 4)')
@@ -55,6 +64,17 @@ check('paired and one-sample t with d = 0.5 need 34', () => {
   // 33.37 → 34。
   assert.equal(computePower({ method: 'ttest-paired', effect: 0.5, mode: 'sample' }).nPerGroup, 34)
   assert.equal(computePower({ method: 'ttest-one', effect: 0.5, mode: 'sample' }).nPerGroup, 34)
+})
+
+check('a tiny alpha keeps the t power path working after the bracket expands', () => {
+  for (const method of ['ttest-one', 'ttest-paired']) {
+    const zero = computePower({ method, effect: 0, mode: 'power', n: 2, alpha: 0.001 })
+    close(zero.power, 0.001, 1e-5, `${method} zero effect power equals alpha`)
+    const result = computePower({ method, effect: 0.5, mode: 'power', n: 2, alpha: 0.001 })
+    assert.ok(Number.isFinite(result.power) && result.power > 0.001 && result.power < 0.2, `${method}: ${result.power}`)
+  }
+  const two = computePower({ method: 'ttest-two', effect: 0, mode: 'power', n: 2, alpha: 0.001 })
+  close(two.power, 0.001, 1e-5, 'ttest-two zero effect power equals alpha')
 })
 
 check('a correlation of 0.3 needs 85 cases', () => {

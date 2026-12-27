@@ -42,6 +42,9 @@ const content = `<?xml version="1.0" encoding="UTF-8"?>
       <table:covered-table-cell/>
       <table:table-cell office:value-type="boolean" office:boolean-value="true"><text:p>TRUE</text:p></table:table-cell>
     </table:table-row>
+    <table:table-row>
+      <table:table-cell office:value-type="string"><text:p>&lt;甲&gt; &amp; &quot;乙&quot; &#65;</text:p></table:table-cell>
+    </table:table-row>
     <table:table-row table:number-rows-repeated="5000"/>
   </table:table>
   <table:table table:name="备注">
@@ -69,6 +72,10 @@ check('repeated columns expand and text:s keeps its spaces', () => {
 
 check('covered cells become empty, booleans become 1/0', () => {
   assert.deepEqual(book.sheets[0].rows[3], [3, null, 1])
+})
+
+check('cell text decodes XML entities through the shared reader', () => {
+  assert.deepEqual(book.sheets[0].rows[4], ['<甲> & "乙" A'])
 })
 
 check('a long run of empty repeated rows is not materialised', () => {

@@ -2,7 +2,7 @@
 // of XML parts, so building one by hand keeps the test free of fixtures and of
 // any dependency beyond node:zlib (which the reader uses).
 import assert from 'node:assert/strict'
-import { columnIndex, readXlsx } from '../lib/xlsx.js'
+import { columnIndex, decodeXml, readXlsx } from '../lib/xlsx.js'
 
 let checks = 0
 const check = (name, fn) => {
@@ -53,6 +53,10 @@ check('a date cell becomes an ISO day, a bare number stays a number', () => {
   const [, row] = book.sheets[0].rows
   assert.equal(row[2], '2023-03-15')
   assert.equal(typeof row[0], 'number')
+})
+
+check('shared XML entities decode once, including numeric refs', () => {
+  assert.equal(decodeXml('&lt;甲&gt; &amp; &quot;乙&quot; &apos;x&apos; &#10;&#65;'), '<甲> & "乙" \'x\' \nA')
 })
 
 check('column references map to zero-based indexes', () => {

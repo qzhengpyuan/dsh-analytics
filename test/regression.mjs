@@ -1,6 +1,7 @@
 // Collinearity diagnostics, computed in Node because the engine crashes on TOL.
 import assert from 'node:assert/strict'
 import { collinearityTable, durbinWatsonTable, influenceTable, regressionPlots } from '../lib/regression.js'
+import { normalCdf } from '../lib/dist.js'
 import { requestedRegression, classifyScript, inlineCommandProblem, inlineDataRanges, nearestVariableName, splitStatements, annotateSeparation, annotateNonFiniteCoefficients, annotateOversizedTables, annotateCrosstabs, annotateAssumptions, annotateComparisons, annotateNormality, annotateSampleSize, annotateReliabilityIcc, annotateWeightedEmpty, annotateZeroCases, inlineDataTailProblem, degradeStatistics, describeFailure, requestedCrosstabStatistics } from '../lib/workspace.js'
 
 let checks = 0
@@ -1864,6 +1865,7 @@ check('the residual plots come from the same fit the coefficients do', () => {
   assert.equal(residual.points.length, 20)
   assert.equal(pp.diagonal, true, 'the P-P plot reads against the diagonal')
   assert.equal(pp.points.length, 20)
+  assert.ok(Math.abs(normalCdf(1) - 0.8413447460685429) < 1e-9, 'the P-P plot uses the exact normal CDF')
   // Both axes of a P-P plot are probabilities; anything outside 0..1 would mean
   // the cumulative probability was computed from the wrong quantity.
   assert.ok(pp.points.every(([expected, observed]) => expected >= 0 && expected <= 1 && observed > 0 && observed <= 1))
