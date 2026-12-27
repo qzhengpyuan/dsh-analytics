@@ -7,15 +7,18 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WorkspaceRegistry } from '../lib/workspace.js'
 import { resolveEngine } from '../lib/engine.js'
-import { createHandler } from '../lib/routes.js'
+import { createHandler, isPublicRequest } from '../lib/routes.js'
 import { SettingsStore } from '../lib/settings.js'
+
+const ownerPeer = { principal: { kind: 'owner' } }
+const admitOwner = () => ({ admit: () => ({ peer: ownerPeer }) })
 
 const home = await mkdtemp(join(tmpdir(), 'ap-routes-'))
 const settingsStore = new SettingsStore(join(home, 'analytics'), { registerTools: false })
 const registry = new WorkspaceRegistry({ root: join(home, 'analytics'), config: {}, engine: resolveEngine({}), settingsStore })
 const handler = createHandler({
   registry,
-  connection: { requestRejection: () => undefined },
+  connection: admitOwner(),
   config: {},
   settings: settingsStore,
 })
@@ -34,7 +37,7 @@ class Res {
 {
   const blind = createHandler({
     registry,
-    connection: { requestRejection: () => undefined },
+    connection: admitOwner(),
     config: {},
     settings: settingsStore,
   })
@@ -45,7 +48,7 @@ class Res {
 
   const wired = createHandler({
     registry,
-    connection: { requestRejection: () => undefined },
+    connection: admitOwner(),
     config: {},
     settings: settingsStore,
     updateCheck: async (current) => ({ current, latest: '0.99.0', newer: true, url: 'https://example/rel' }),
@@ -62,7 +65,7 @@ class Res {
   // that touches a dataset still gets the 401.
   const gated = createHandler({
     registry,
-    connection: { requestRejection: () => 401 },
+    connection: { admit: () => ({ rejection: 401 }) },
     config: {},
     settings: settingsStore,
     updateCheck: async (current) => ({ current, latest: '0.99.0', newer: true }),
@@ -95,7 +98,7 @@ class Res {
   const before = new Res()
   await late(request, before)
   if (before.code !== 401) throw new Error(`without a connection the handler must fail closed, got ${before.code}`)
-  link = { requestRejection: () => undefined }
+  link = admitOwner()
   const after = new Res()
   await late(request, after)
   if (after.code !== 200) throw new Error(`a connection that arrived later must be used, got ${after.code}`)
@@ -106,7 +109,7 @@ class Res {
 {
   const blind = createHandler({
     registry,
-    getConnection: () => ({ requestRejection: () => 401 }),
+    getConnection: () => ({ admit: () => ({ rejection: 401 }) }),
     config: { pluginVersion: '9.9.9' },
     settings: settingsStore,
   })
@@ -126,6 +129,30 @@ class Res {
   await blind({ method: 'GET', url: '/analytics/api/heartbeat', headers: { host: '127.0.0.1:3080' } }, heart)
   if (heart.code !== 401) throw new Error(`every other route must still fail closed, got ${heart.code}`)
   console.log('ok   the version probe answers without a cookie and leaks nothing else')
+}
+
+{
+  assert.equal(isPublicRequest({ method: 'GET', url: '/analytics/api/version' }), true)
+  assert.equal(isPublicRequest({ method: 'GET', url: '/analytics-pspp/api/update' }), true)
+  assert.equal(isPublicRequest({ method: 'GET', url: new URL('http://127.0.0.1:3080/analytics/api/version') }), true)
+  assert.equal(isPublicRequest({ method: 'POST', url: '/analytics/api/update' }), false)
+  assert.equal(isPublicRequest({ method: 'GET', url: '/analytics/api/state' }), false)
+
+  // The WebServer admits auth:'required' routes and passes the Peer to the
+  // handler. A missing or non-owner Peer must not fall through to the dataset.
+  const viaPeer = createHandler({
+    registry,
+    getConnection: () => ({ admit: () => ({ rejection: 401 }) }),
+    config: {},
+    settings: settingsStore,
+  })
+  const own = new Res()
+  await viaPeer({ method: 'GET', url: '/analytics/api/heartbeat?sessionId=peer-own', headers: { host: '127.0.0.1:3080' } }, own, ownerPeer)
+  if (own.code !== 200) throw new Error(`an admitted owner peer must reach the handler, got ${own.code}: ${own.text}`)
+  const other = new Res()
+  await viaPeer({ method: 'GET', url: '/analytics/api/state?sessionId=peer-other', headers: { host: '127.0.0.1:3080' } }, other, { principal: { kind: 'other' } })
+  if (other.code !== 403) throw new Error(`a non-owner peer must be forbidden, got ${other.code}`)
+  console.log('ok   public probes and admitted Peer routing are recognized')
 }
 
 const call = async (method, url, body) => {

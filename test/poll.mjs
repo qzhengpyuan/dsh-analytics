@@ -102,7 +102,7 @@ check('the state carries the signature of the moment it was built', () => {
 // The HTTP half: the heartbeat must not ship the output matrices that made the
 // old one-second poll expensive, and must answer 200 with a signal.
 const registry = new WorkspaceRegistry({ root: join(root, 'http'), config: {}, engine })
-const handler = createHandler({ registry, connection: { requestRejection: () => undefined }, config: {} })
+const handler = createHandler({ registry, connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) }, config: {} })
 
 class Res {
   constructor() { this.code = 0; this.headers = {}; this.chunks = [] }
@@ -159,7 +159,7 @@ await check('a client mutation makes the next heartbeat differ', async () => {
 
 await check('the import notes travel to the panel', async () => {
   const registry2 = new WorkspaceRegistry({ root: join(root, 'http2'), config: {}, engine })
-  const handler2 = createHandler({ registry: registry2, connection: { requestRejection: () => undefined }, config: {} })
+  const handler2 = createHandler({ registry: registry2, connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) }, config: {} })
   const get2 = async (url) => {
     const req = {
       method: 'GET',

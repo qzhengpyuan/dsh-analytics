@@ -22,7 +22,7 @@ PSPP 作为 DeepSeek Harness 插件自带引擎的统计分析工作台：**不�
 
 ## Requirements
 
-- DeepSeek Harness **>= 0.2.2-rc.1 < 0.4.0**（`package.json` 的 `engines.dsh` 声明了这个范围；低于它的宿主会在安装时就拒绝）
+- DeepSeek Harness **>= 0.2.2-rc.1 < 0.5.0**（`package.json` 的 `engines.dsh` 声明了这个范围；低于它的宿主会在安装时就拒绝）
 - Node.js **>= 20**（插件零运行时依赖；`npm test` 是自带脚本 + `node:assert`，其中 smoke/routes 两套要能跑起 PSPP 引擎）
 - 官方右侧栏（DSH 0.2.2-rc.1 起内置）：页签靠 `ctx.sidebarRightTabs` 注册，`dsh-better-sidebar` 不再是依赖
 - 引擎：插件自带预编译 PSPP，**不需要**系统装 PSPP；本机平台没有 `engine/<platform>-<arch>/` 时按 `npm run engine:fetch` 从 `engine-v*` Release 拉，或回退到系统 `pspp`
@@ -88,7 +88,7 @@ Host 与 UI 共用**同一组 `Workspace` 方法**，所以"用户在对话框�
 ## HTTP API（前缀 `/analytics`）
 
 `api/state` `api/active` `api/open` `api/new` `api/rows` `api/output` `api/history` `api/run` `api/save` `api/saveSyntax` `api/export` `api/exportDoc` `api/exportOffice` `api/exportReport` `api/merge` `api/cell` `api/case` `api/paste` `api/variable` `api/sort` `api/flip` `api/find` `api/replace` `api/clear` `api/close` `api/convert` `api/sheets` `api/upload` `api/dir` `api/readFile` `api/writeText` `api/valuelabels` `api/mrset` `api/chart` `api/pairwise` `api/partial` `api/publication` `api/artifact` `api/chart/update` `api/chart/export` `api/report` `api/reportBook` `api/tableEdit`
-所有请求经 `ctx.connection.requestRejection()` 做宿主同源的 Host/Origin 与浏览器认证检查。
+所有请求经宿主 WebServer 的路由鉴权与 `ctx.connection.admit()` 做 Host/Origin 与浏览器认证检查；旧宿主回退到 `requestRejection`。
 
 ## 数据编辑与联动
 

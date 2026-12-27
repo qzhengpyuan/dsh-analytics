@@ -105,7 +105,7 @@ const handler = createHandler({
   // The panel is the only caller here, and the real host's fence is a session
   // cookie this harness deliberately does not mint. Allow everything: file
   // access still goes through lib/paths.js.
-  getConnection: () => ({ requestRejection: () => 0 }),
+  getConnection: () => ({ admit: () => ({ peer: { principal: { kind: 'owner' } } }) }),
   config: { pluginVersion: 'e2e' },
   settings: settingsStore,
   updateCheck: async () => ({ current: 'e2e', newer: false, latest: null }),

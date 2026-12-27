@@ -37,7 +37,7 @@ const registry = new WorkspaceRegistry({
 })
 const handler = createHandler({
   registry,
-  connection: { requestRejection: () => undefined },
+  connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },
   config: {},
   settings: settingsStore,
 })

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 import { resolveEngine } from './lib/engine.js'
 import { pluginInfo } from './lib/version.js'
-import { createHandler } from './lib/routes.js'
+import { createHandler, isPublicRequest } from './lib/routes.js'
 import { createUpdateCheck } from './lib/update.js'
 import { SettingsStore } from './lib/settings.js'
 import { createTools } from './lib/tools.js'
@@ -118,7 +118,8 @@ export function apply(ctx, config = {}) {
       const disposers = ['/analytics', '/analytics-pspp'].map((path) => webServer.register({
         kind: 'prefix',
         path,
-        handler: (req, res) => handler(req, res),
+        auth: (request) => (isPublicRequest(request) ? 'anonymous' : 'required'),
+        handler: (req, res, peer) => handler(req, res, peer),
       }))
       return () => {
         for (const dispose of disposers) {

@@ -6,7 +6,7 @@
 
 | 依赖 | 要求 | 是否必装 | 说明 |
 | --- | --- | --- | --- |
-| DeepSeek Harness | >= 0.2.2-rc.1 < 0.4.0 | 是 | 提供 Loader / 插件运行时 / Web GUI 与官方右侧栏 |
+| DeepSeek Harness | >= 0.2.2-rc.1 < 0.5.0 | 是 | 提供 Loader / 插件运行时 / Web GUI 与官方右侧栏 |
 | 官方右侧栏 | DSH 0.2.2-rc.1 起内置 | 是 | 插件通过 `ctx.sidebarRightTabs` 注册页签与文件资源，不再依赖 `dsh-better-sidebar` |
 | Node.js | ≥ 20（实测 24.x） | 是 | host 半只用内置模块；client 半 `require('react')` 由 DSH 提供 |
 | 平台 | Linux x64 · Windows x64（实测）；Linux arm64 · macOS arm64/x64（未验证构建） | 是 | Release 的 .tgz 带 `engine/linux-x64/` 与 `engine/win32-x64/`；其余平台用 `npm run engine:fetch` 从 `engine-v1` 拉 `engine-<platform>.tgz`，或按「引擎重建」自己编 |
