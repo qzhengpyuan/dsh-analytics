@@ -126,6 +126,42 @@ async function main() {
     assert.throws(() => checkPath('   ', { home, cwd }), /不能为空/)
   })
 
+  await check('a symlink that leaves the allowed roots is refused', () => {
+    const outside = process.platform === 'win32'
+      ? join(process.env.SystemRoot ?? 'C:\\Windows', 'win.ini')
+      : '/etc/hosts'
+    const link = join(cwd, 'escape.csv')
+    try {
+      symlinkSync(outside, link, 'file')
+    } catch {
+      return
+    }
+    try {
+      assert.throws(() => checkPath(link, { home, cwd }), /允许的目录/)
+    } finally {
+      rmSync(link, { force: true })
+    }
+  })
+
+  await check('credential directories stay refused when home is a symlink', () => {
+    const base = mkdtempSync(join(tmpdir(), 'aps-home-link-'))
+    const realHome = join(base, 'real-home')
+    const linkHome = join(base, 'link-home')
+    mkdirSync(join(realHome, '.ssh'), { recursive: true })
+    try {
+      symlinkSync(realHome, linkHome, 'dir')
+    } catch {
+      rmSync(base, { recursive: true, force: true })
+      return
+    }
+    try {
+      assert.throws(() => checkPath(join(realHome, '.ssh', 'id_rsa'), { home: linkHome, cwd }), /不读写这个目录/)
+      assert.throws(() => normalizeAllowedDirs([join(realHome, '.ssh')], linkHome), /不能把/)
+    } finally {
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   rmSync(cwd, { recursive: true, force: true })
   console.log(`\n${checks - failed} passed, ${failed} failed`)
   if (failed > 0) process.exitCode = 1

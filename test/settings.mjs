@@ -140,6 +140,23 @@ await check('an open workspace follows a settings change instead of keeping the 
   store.update({ uiLanguage: 'zh' })
 })
 
+await check('safer follows a settings change without reopening the workspace', () => {
+  const store = new SettingsStore(join(root, 'safer-live'), {})
+  const workspace = new Workspace({
+    id: 'safer-live',
+    engine: { source: 'bundled' },
+    root: join(root, 'safer-live'),
+    config: { safer: false },
+    settingsStore: store,
+  })
+  const args = () => workspace.engineArgs(join(root, 'a.sps'), join(root, 'o.sav'), join(root, 'e.txt'))
+  assert.equal(args().includes('--safer'), false)
+  store.update({ safer: true })
+  assert.equal(args().includes('--safer'), true)
+  store.update({ safer: false })
+  assert.equal(args().includes('--safer'), false)
+})
+
 await check('writing leaves no .tmp file behind', () => {
   writeSettings(root, { ...SETTINGS_DEFAULTS })
   assert.equal(existsSync(`${settingsPath(root)}.tmp`), false)

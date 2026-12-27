@@ -1,9 +1,9 @@
 // Exercises the HTTP handler without the host's browser-auth fence.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WorkspaceRegistry } from '../lib/workspace.js'
 import { resolveEngine } from '../lib/engine.js'
@@ -1748,3 +1748,260 @@ r = await call('POST', `${base}/api/close`, { sessionId: 'pivot01' })
 
 r = await call('POST', `${base}/api/close`, { sessionId: sid })
 console.log('closed ->', r.code, r.json().state.dataset)
+
+{
+  const strict = createHandler({
+    registry,
+    getConnection: () => ({ admit: () => ({ rejection: 401 }) }),
+    config: {},
+    settings: settingsStore,
+  })
+  for (const [index, peer] of [null, {}, { principal: {} }, { principal: { kind: 'viewer' } }].entries()) {
+    const res = new Res()
+    await strict({ method: 'GET', url: `/analytics/api/heartbeat?sessionId=peer-strict-${index}`, headers: { host: '127.0.0.1:3080' } }, res, peer)
+    assert.equal(res.code, 403, `peer ${JSON.stringify(peer)} must be forbidden, got ${res.code}`)
+  }
+  console.log('ok   peers without an owner principal are rejected')
+}
+
+{
+  const badCwd = resolve('/')
+  const state = await call('GET', `${base}/api/state?sessionId=sec-cwd&cwd=${encodeURIComponent(badCwd)}`)
+  assert.equal(state.code, 200)
+  assert.notEqual(state.json().state.cwd, badCwd)
+  assert.equal(resolve(state.json().state.cwd), resolve(process.cwd()))
+  const refused = await call('POST', `${base}/api/open`, {
+    sessionId: 'sec-cwd',
+    cwd: badCwd,
+    path: join(badCwd, 'not-allowed-secret.csv'),
+  })
+  assert.equal(refused.code, 400)
+  assert.match(refused.json().error, /允许的目录/)
+  const sub = join(home, 'sec-cwd-good')
+  await mkdir(sub, { recursive: true })
+  await writeFile(join(sub, 'labels.csv'), 'a,b\n1,2\n', 'utf8')
+  const goodState = await call('GET', `${base}/api/state?sessionId=sec-cwd-good&cwd=${encodeURIComponent(sub)}`)
+  assert.equal(goodState.code, 200)
+  assert.equal(goodState.json().state.cwd, sub)
+  const read = await call('POST', `${base}/api/readFile`, { sessionId: 'sec-cwd-good', cwd: sub, path: 'labels.csv' })
+  assert.equal(read.code, 200)
+  assert.equal(read.json().result.text, 'a,b\n1,2\n')
+  console.log('ok   a request cwd cannot expand allowed roots, while an allowed cwd still works')
+}
+
+{
+  const sec = 'sec-write'
+  let res = await call('POST', `${base}/api/new`, { sessionId: sec, variables: [{ name: 'x', type: 'numeric' }] })
+  assert.equal(res.code, 200)
+  for (const value of [1, 2, 3]) {
+    res = await call('POST', `${base}/api/case`, { sessionId: sec, values: { x: value } })
+    assert.equal(res.code, 200)
+  }
+  res = await call('POST', `${base}/api/run`, { sessionId: sec, syntax: 'FREQUENCIES VARIABLES=x.' })
+  assert.equal(res.code, 200)
+  const runItems = res.json().result.items
+  const tableId = runItems.find((item) => item.kind === 'table')?.id
+  assert.ok(tableId)
+  const chart = await call('POST', `${base}/api/chart`, { sessionId: sec, kind: 'bar', variable: 'x' })
+  assert.equal(chart.code, 200)
+  const chartRunId = chart.json().result.runId
+  const refused = [
+    ['api/save', { path: join(home, '.hidden.sav') }, /隐藏文件/],
+    ['api/save', { path: join(home, '.hidden-dir', 'secret.sav') }, /隐藏/],
+    ['api/save', { path: join(home, 'wrong.txt') }, /保存数据只能写成/],
+    ['api/export', { path: join(home, '.hidden.csv') }, /隐藏文件/],
+    ['api/export', { path: join(home, '.hidden-dir', 'out.csv') }, /隐藏/],
+    ['api/export', { path: join(home, 'wrong.sh') }, /只能写成 \.csv 或 \.txt/],
+    ['api/convert', { path: join(home, '.hidden.csv') }, /隐藏文件/],
+    ['api/convert', { path: join(home, '.hidden-dir', 'out.csv') }, /隐藏/],
+    ['api/convert', { path: join(home, 'wrong.sh') }, /转换失败/],
+    ['api/repro', { path: join(home, '.hidden-bundle') }, /隐藏目录/],
+    ['api/repro', { path: join(home, '.hidden-dir', 'bundle') }, /隐藏目录/],
+    ['api/writeText', { path: join(home, '.hidden.txt'), text: 'x' }, /隐藏文件/],
+    ['api/writeText', { path: join(home, '.hidden-dir', 'note.txt'), text: 'x' }, /隐藏/],
+    ['api/exportOffice', { path: join(home, '.hidden.xlsx') }, /隐藏文件/],
+    ['api/exportOffice', { path: join(home, '.hidden-dir', 'out.xlsx') }, /隐藏/],
+    ['api/exportDoc', { path: join(home, '.hidden.pdf') }, /隐藏文件/],
+    ['api/exportDoc', { path: join(home, '.hidden-dir', 'out.pdf') }, /隐藏/],
+    ['api/reportBook', { path: join(home, '.hidden.docx'), items: [tableId] }, /隐藏文件/],
+    ['api/reportBook', { path: join(home, '.hidden-dir', 'book.docx'), items: [tableId] }, /隐藏/],
+    ['api/saveSyntax', { path: join(home, '.hidden-dir', 'script.sps'), text: 'DESCRIPTIVES VARIABLES=x.' }, /隐藏/],
+    ['api/chart/export', { path: join(home, '.hidden.png'), runId: chartRunId }, /隐藏文件/],
+    ['api/chart/export', { path: join(home, '.hidden-dir', 'chart.png'), runId: chartRunId }, /隐藏/],
+    ['api/chart/export', { path: join(home, 'wrong.txt'), runId: chartRunId }, /png 或 \.svg/],
+    ['api/chart/export', { path: join(resolve('/'), 'outside-chart.png'), runId: chartRunId }, /允许的目录/],
+  ]
+  for (const [route, body, pattern] of refused) {
+    const out = await call('POST', `${base}/${route}`, { sessionId: sec, ...body })
+    assert.equal(out.code, 400, `${route} ${JSON.stringify(body)} -> ${out.code} ${out.text.slice(0, 160)}`)
+    assert.match(out.json().error, pattern, `${route} ${JSON.stringify(body)} -> ${out.text.slice(0, 160)}`)
+  }
+  res = await call('POST', `${base}/api/writeText`, { sessionId: sec, path: join(home, 'foo.bar', 'visible.csv'), text: 'a,b\n1,2\n' })
+  assert.equal(res.code, 200, res.text.slice(0, 160))
+  res = await call('POST', `${base}/api/save`, { sessionId: sec, path: join(home, 'sec-ok.sav') })
+  assert.equal(res.code, 200)
+  res = await call('POST', `${base}/api/export`, { sessionId: sec, path: join(home, 'sec-ok.csv') })
+  assert.equal(res.code, 200)
+  assert.ok((await readFile(join(home, 'sec-ok.csv'))).length > 0)
+  res = await call('POST', `${base}/api/convert`, { sessionId: sec, path: join(home, 'sec-converted.csv') })
+  assert.equal(res.code, 200)
+  res = await call('POST', `${base}/api/writeText`, { sessionId: sec, path: join(home, 'sec-note.csv'), text: 'a,b\n' })
+  assert.equal(res.code, 200)
+  res = await call('POST', `${base}/api/chart/export`, { sessionId: sec, path: join(home, 'sec-chart.png'), runId: chartRunId })
+  assert.equal(res.code, 200)
+  assert.equal(res.json().result.format, 'png')
+  assert.ok(res.json().result.bytes > 0)
+  res = await call('POST', `${base}/api/exportOffice`, { sessionId: sec, path: join(home, 'sec-ok.xlsx') })
+  assert.equal(res.code, 200)
+  res = await call('POST', `${base}/api/exportDoc`, { sessionId: sec, path: join(home, 'sec-ok.pdf') })
+  assert.equal(res.code, 200)
+  res = await call('POST', `${base}/api/reportBook`, { sessionId: sec, path: join(home, 'sec-book.docx'), items: [tableId] })
+  assert.equal(res.code, 200)
+  console.log('ok   every write route keeps its extension whitelist and refuses hidden targets')
+}
+
+{
+  const size = 9 * 1024 * 1024
+  const bytes = Buffer.alloc(size, 65)
+  const saved = await call('POST', `${base}/api/upload`, { sessionId: 'sec-upload', name: 'big.csv', data: bytes.toString('base64') })
+  assert.equal(saved.code, 200, saved.text.slice(0, 200))
+  assert.equal(saved.json().result.bytes, size)
+  const hidden = await call('POST', `${base}/api/upload`, { sessionId: 'sec-upload', name: '.hidden.csv', data: Buffer.from('a\n1\n').toString('base64') })
+  assert.equal(hidden.code, 400)
+  assert.match(hidden.json().error, /隐藏文件/)
+  const tooBig = await call('POST', `${base}/api/cell`, { sessionId: 'sec-upload', pad: 'x'.repeat(size) })
+  assert.equal(tooBig.code, 400)
+  assert.match(tooBig.json().error, /请求内容太大（上限 8 MB）/)
+  console.log('ok   upload accepts up to 64 MB while other request bodies stay at 8 MB')
+}
+
+{
+  const raceSid = 'sec-race'
+  const csv = join(home, 'race.csv')
+  await writeFile(csv, 'x\n1\n2\n', 'utf8')
+  const race = await registry.ensure(raceSid)
+  const originalOpen = race.open.bind(race)
+  race.open = async (...args) => {
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 40))
+    return originalOpen(...args)
+  }
+  const before = await call('GET', `${base}/api/state?sessionId=${raceSid}`)
+  const baseRevision = before.json().state.revision
+  const body = { sessionId: raceSid, path: csv, baseRevision }
+  const [first, second] = await Promise.all([
+    call('POST', `${base}/api/open`, body),
+    call('POST', `${base}/api/open`, body),
+  ])
+  race.open = originalOpen
+  assert.deepEqual([first.code, second.code].sort((a, b) => a - b), [200, 409], `got ${first.code}/${second.code}: ${first.text.slice(0, 160)} | ${second.text.slice(0, 160)}`)
+  const loser = first.code === 409 ? first : second
+  assert.match(loser.json().error, /另一个窗口/)
+  assert.equal(loser.json().conflict.expected, baseRevision)
+  assert.ok(loser.json().conflict.actual > baseRevision)
+  console.log('ok   the baseRevision gate is checked under the workspace lock')
+}
+
+{
+  const writerSid = 'sec-writer-cleanup'
+  await call('POST', `${base}/api/new`, { sessionId: writerSid, writer: 'panel-a', variables: [{ name: 'x', type: 'numeric' }] })
+  await call('POST', `${base}/api/case`, { sessionId: writerSid, writer: 'panel-a', values: { x: 1 } })
+  const shown = await call('GET', `${base}/api/state?sessionId=${writerSid}`)
+  assert.equal(shown.json().state.lastWriter, 'panel-a')
+  const ws = await registry.ensure(writerSid)
+  assert.equal(ws.currentWriter, null, 'a route writer must not linger after its request')
+  ws.setCell(0, 'x', 7)
+  assert.equal(ws.state().lastWriter, null, 'a direct write after a panel request has no panel owner')
+  await call('POST', `${base}/api/settings`, { sessionId: writerSid, writer: 'panel-settings', patch: { uiLanguage: 'zh' } })
+  assert.equal(ws.currentWriter, null)
+  ws.setCell(0, 'x', 8)
+  assert.equal(ws.state().lastWriter, null)
+  await call('POST', `${base}/api/active`, { sessionId: writerSid, writer: 'panel-active' })
+  assert.equal(ws.currentWriter, null)
+  ws.setCell(0, 'x', 9)
+  assert.equal(ws.state().lastWriter, null)
+  console.log('ok   request writers are scoped to mutating routes and never linger for direct writes')
+}
+
+{
+  const lockSid = 'sec-readonly'
+  await call('POST', `${base}/api/new`, { sessionId: lockSid, variables: [{ name: 'x', type: 'numeric' }] })
+  await call('POST', `${base}/api/case`, { sessionId: lockSid, values: { x: 1 } })
+  const roCsv = join(home, 'sec-readonly.csv')
+  const roTxt = join(home, 'sec-readonly.txt')
+  await writeFile(roCsv, 'x\n1\n', 'utf8')
+  await writeFile(roTxt, 'hello\n', 'utf8')
+  const chart = await call('POST', `${base}/api/chart`, { sessionId: lockSid, kind: 'bar', variable: 'x' })
+  assert.equal(chart.code, 200)
+  const chartRunId = chart.json().result.runId
+  const ws = await registry.ensure(lockSid)
+  let release
+  const held = ws.mutex.run(() => new Promise((resolveLock) => { release = resolveLock }))
+  await new Promise((resolveWait) => setTimeout(resolveWait, 10))
+  const pending = []
+  const quick = async (route, body) => {
+    let timer
+    const timeout = new Promise((resolveTimeout) => { timer = setTimeout(() => resolveTimeout('timeout'), 500) })
+    const response = call('POST', `${base}/${route}`, { sessionId: lockSid, ...body })
+    pending.push(response)
+    const outcome = await Promise.race([response, timeout])
+    clearTimeout(timer)
+    assert.notEqual(outcome, 'timeout', `${route} must not wait on the write lock`)
+    assert.equal(outcome.code, 200, `${route} -> ${outcome.text.slice(0, 160)}`)
+  }
+  let queuedCase = null
+  let caseDone = false
+  try {
+    await quick('api/rows', { offset: 0, limit: 10 })
+    await quick('api/find', { query: '1', options: {} })
+    await quick('api/readFile', { path: roTxt })
+    await quick('api/previewImport', { path: roCsv, options: {} })
+    await quick('api/sheets', { path: join(home, 'sec-ok.xlsx') })
+    await quick('api/chart/options', { runId: chartRunId })
+    await quick('api/sentences', {})
+    await quick('api/numbers', {})
+    await quick('api/guide', {})
+    queuedCase = call('POST', `${base}/api/case`, { sessionId: lockSid, values: { x: 2 } }).then((response) => {
+      caseDone = true
+      return response
+    })
+    await new Promise((resolveWait) => setTimeout(resolveWait, 80))
+    assert.equal(caseDone, false, 'a mutating route must wait for the workspace lock')
+  } finally {
+    release()
+    await held
+    await Promise.allSettled([...pending, ...(queuedCase ? [queuedCase] : [])])
+  }
+  if (queuedCase) assert.equal((await queuedCase).code, 200)
+  console.log('ok   read-only POST routes do not wait on the workspace lock while writes still do')
+}
+
+{
+  const abortSid = 'sec-abort'
+  await call('POST', `${base}/api/new`, { sessionId: abortSid, variables: [{ name: 'x', type: 'numeric' }] })
+  await call('POST', `${base}/api/case`, { sessionId: abortSid, values: { x: 1 } })
+  const ws = await registry.ensure(abortSid)
+  let release
+  const held = ws.mutex.run(() => new Promise((resolveLock) => { release = resolveLock }))
+  await new Promise((resolveWait) => setTimeout(resolveWait, 10))
+  const payload = JSON.stringify({ sessionId: abortSid, values: { x: 99 } })
+  const req = {
+    method: 'POST',
+    url: `${base}/api/case`,
+    headers: { host: '127.0.0.1:3080', 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) },
+    [Symbol.asyncIterator]: async function* () { yield Buffer.from(payload) },
+    on() {}, once() {}, removeListener() {},
+  }
+  const res = new Res()
+  let onClose = null
+  res.on = (event, handlerFn) => { if (event === 'close') onClose = handlerFn }
+  const request = handler(req, res)
+  await new Promise((resolveWait) => setTimeout(resolveWait, 60))
+  assert.equal(typeof onClose, 'function')
+  onClose()
+  release()
+  await held
+  await request
+  assert.equal(res.code, 0, 'the skipped request must not answer')
+  assert.equal(ws.state().dataset.caseCount, 1, 'a disconnected queued write must not land')
+  console.log('ok   a queued write from a disconnected client is skipped before it touches the dataset')
+}

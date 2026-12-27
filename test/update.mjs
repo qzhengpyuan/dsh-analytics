@@ -104,5 +104,21 @@ await check('concurrent asks share one request', async () => {
   assert.deepEqual(answers.map((entry) => entry.latest), ['0.57.0', '0.57.0', '0.57.0'])
 })
 
+await check('a synchronous fetch failure does not wedge later checks', async () => {
+  let calls = 0
+  const check = createUpdateCheck({
+    fetchImpl: () => {
+      calls += 1
+      throw new Error('sync boom')
+    },
+    now: () => 1,
+  })
+  const first = await check('0.56.2')
+  assert.match(first.error, /sync boom/)
+  const second = await check('0.56.2')
+  assert.match(second.error, /sync boom/)
+  assert.equal(calls, 2, `the retry must call fetch again, got ${calls}`)
+})
+
 if (failures > 0) console.log(`FAIL  update: ${failures} of ${checks} checks failed`)
 else console.log(`update: ${checks} checks passed`)
