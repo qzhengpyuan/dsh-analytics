@@ -119,6 +119,17 @@ check('bad input is refused with what is wrong', () => {
   assert.throws(() => computePower({ method: 'proportions', p1: 1.2, p2: 0.5 }), /0 到 1/)
 })
 
+check('boundary inputs are refused and equal proportions carry no power above alpha', () => {
+  assert.throws(() => computePower({ method: 'correlation', effect: 1, mode: 'sample' }), /r 要在 \(-1, 1\) 里/)
+  assert.throws(() => computePower({ method: 'correlation', effect: -1, mode: 'power', n: 50 }), /r 要在 \(-1, 1\) 里/)
+  assert.throws(() => computePower({ method: 'anova', effect: 0.25, groups: Number.POSITIVE_INFINITY, mode: 'sample' }), /groups|分组/)
+  assert.throws(() => computePower({ method: 'anova', effect: 0.25, groups: Number.NaN, mode: 'sample' }), /groups|分组/)
+  for (const [p1, p2] of [[0.5, 0.5], [0, 0], [1, 1]]) {
+    const result = computePower({ method: 'proportions', p1, p2, mode: 'power', n: 50 })
+    close(result.power, 0.05, 1e-6, `no difference (${p1}, ${p2}) gives alpha, not 1`)
+  }
+})
+
 check('the panel table carries the numbers and how they were obtained', () => {
   const result = computePower({ method: 'ttest-two', effect: 0.5, mode: 'sample' })
   const table = powerTable(result)

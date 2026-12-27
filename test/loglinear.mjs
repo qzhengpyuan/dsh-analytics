@@ -60,6 +60,8 @@ check('a two-way main-effects model gives the independence estimates', () => {
   const out = computeLogLinear(datasetOf(table, ['a', 'b']), { variables: ['a', 'b'], terms: [['a'], ['b']] })
   assert.equal(out.cells, 4)
   assert.equal(out.cases, 100)
+  assert.equal(out.fit.converged, true)
+  assert.ok(out.partial.every((entry) => entry.converged === true))
   const n = 100
   const rowTotals = table.map((line) => line.reduce((sum, value) => sum + value, 0))
   const columnTotals = table[0].map((_, column) => table.reduce((sum, line) => sum + line[column], 0))

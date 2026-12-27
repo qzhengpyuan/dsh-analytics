@@ -79,6 +79,21 @@ check('missing over half is a warning, and the rate is reported', () => {
   assert.ok(findingFor(profile, 'x').some((entry) => /缺失 3 \/ 4/.test(entry.text)), JSON.stringify(findingFor(profile, 'x')))
 })
 
+check('a declared missing code counts as missing in present, unique and the missing rate', () => {
+  const profile = profileDataset(datasetOf(
+    [{ name: 'x', type: 'numeric', missing: [999] }],
+    [[1], [2], [999], [4]],
+  ))
+  const entry = profile.variables[0]
+  assert.equal(entry.present, 3)
+  assert.equal(entry.missing, 1)
+  assert.equal(entry.missingRate, 0.25)
+  assert.equal(entry.unique, 3)
+  assert.equal(entry.missingCodes, true)
+  assert.equal(entry.mean, 2.3333)
+  assert.ok(!entry.sample.includes('999'), `sample ${entry.sample}`)
+})
+
 check('numeric summaries match a hand calculation', () => {
   const profile = profileDataset(datasetOf([{ name: 'x', type: 'numeric' }], [[1], [2], [3], [4]]))
   const entry = profile.variables[0]

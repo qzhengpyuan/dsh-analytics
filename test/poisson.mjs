@@ -176,4 +176,22 @@ check('a negative count is refused separately from a fraction', () => {
   )
 })
 
-console.log(`${checks} poisson checks (expected 9)`)
+check('a huge count does not turn the intercept Wald into Infinity', () => {
+  const huge = dataset([['count', 'numeric']], [[1e304], [1e304]])
+  const fitted = computePoisson(huge, { dependent: 'count' })
+  assert.equal(fitted.matrix[1][3], '—', `Wald ${fitted.matrix[1][3]}`)
+  for (const row of fitted.matrix) {
+    for (const cell of row) assert.ok(!/NaN|Infinity/.test(String(cell)), `bad cell ${cell}`)
+  }
+})
+
+check('an extreme covariate fails safely without NaN in the parameter table', () => {
+  const rows = [[1, 0], [0, 1e200], [0, 2e200], [0, 3e200], [0, 4e200], [0, 5e200]]
+  const fitted = computePoisson(dataset([['count', 'numeric'], ['x', 'numeric']], rows), { dependent: 'count', independents: ['x'] })
+  assert.equal(fitted.model.converged, false)
+  for (const row of fitted.matrix) {
+    for (const cell of row) assert.ok(!/NaN|Infinity/.test(String(cell)), `bad cell ${cell}`)
+  }
+})
+
+console.log(`${checks} poisson checks (expected 11)`)

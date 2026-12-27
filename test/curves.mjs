@@ -168,6 +168,17 @@ check('a model with too few cases is skipped, not silently fitted', () => {
   assert.ok(out.skipped.some((entry) => /可用个案只有/.test(entry.reason)))
 })
 
+check('a singular design matrix skips only that model and says so in a note', () => {
+  const pairs = [[1, 5], [2, 7], [1, 5], [2, 7], [1, 5], [2, 7], [1, 5], [2, 7]]
+  const out = fit(pairs, ['linear', 'quadratic'])
+  assert.ok(out.parameters.some((entry) => entry.model === 'linear'), 'the linear model still fits')
+  const skipped = out.skipped.find((entry) => entry.model === 'quadratic')
+  assert.ok(skipped, 'the quadratic design is singular on two distinct x values')
+  assert.match(skipped.reason, /设计矩阵奇异/)
+  assert.ok(out.notes.some((note) => /二次.*设计矩阵奇异/.test(note)), out.notes.join('\n'))
+  assert.throws(() => fit([[2, 5], [2, 7], [2, 9], [2, 11]], ['linear']), /没有一个曲线模型能拟合/)
+})
+
 void dataset
 process.stdout.write(`\n${checks} checks in test/curves.mjs\n`)
 if (failures.length > 0) {

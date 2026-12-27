@@ -263,6 +263,24 @@ check('the test table reports one row per cause and per-group counts', () => {
   assert.ok(incidenceRows(out).every((row) => cell(out, row, '分组') === 'a' || cell(out, row, '分组') === 'b'))
 })
 
+check('the event count table counts censoring once in the total row only', () => {
+  const rows = [[1, 1], [2, 2], [3, 0], [4, 1], [5, 0]]
+  const out = computeCompetingRisks(datasetOf(rows), { time: 't', status: 's' })
+  const matrix = table(out, '事件计数').matrix
+  assert.deepEqual(matrix[0], ['原因', '事件数', '占比', '删失'])
+  assert.equal(matrix.length, 4, 'header + two causes + total')
+  assert.equal(matrix[1][0], '1（状态码 1）')
+  assert.equal(matrix[1][1], '2')
+  assert.equal(matrix[1][3], '—', 'censoring belongs to no cause')
+  assert.equal(matrix[2][1], '1')
+  assert.equal(matrix[2][3], '—')
+  assert.equal(matrix[3][0], '合计')
+  assert.equal(matrix[3][1], '3')
+  assert.equal(matrix[3][3], '2', 'total censored equals the two censored cases, not per-cause copies')
+  assert.equal(out.groups[0].censored, 2)
+  assert.ok(out.notes.some((note) => /删失只在合计行计一次/.test(note)))
+})
+
 check('rows with a missing time, status or group are dropped as a whole case', () => {
   const rows = [
     [1, 1, 'a'], [2, 2, 'a'], [3, 0, 'a'], [null, 1, 'a'], [4, null, 'a'], [5, 1, null],
@@ -287,9 +305,21 @@ check('status codes outside the chosen causes are treated as censored and said s
   const out = computeCompetingRisks(datasetOf(rows), { time: 't', status: 's', causes: [1, 2] })
   assert.deepEqual(out.causes.map((entry) => entry.code), [1, 2])
   assert.match(out.notes[2], /状态码 4 不在所选原因里，按删失处理/)
+  assert.equal(out.groups[0].censored, 3, 'out-of-cause codes count as censored')
+  assert.equal(table(out, '事件计数').matrix.at(-1)[3], '3', 'the total counts every censored case once')
   // 只选一类原因时它是唯一一条曲线。
   const only = computeCompetingRisks(datasetOf(rows), { time: 't', status: 's', causes: [2] })
   assert.deepEqual(only.causes.map((entry) => entry.code), [2])
+})
+
+check('event codes other than 1 are causes and zero is censoring', () => {
+  const rows = [[1, 5], [2, 7], [3, 0], [4, 5]]
+  const out = computeCompetingRisks(datasetOf(rows), { time: 't', status: 's' })
+  assert.deepEqual(out.causes.map((entry) => entry.code), [5, 7])
+  const matrix = table(out, '事件计数').matrix
+  assert.equal(matrix[1][1], '2', 'two events of cause 5')
+  assert.equal(matrix[2][1], '1', 'one event of cause 7')
+  assert.equal(matrix[3][3], '1', 'only status 0 is censored')
 })
 
 check('bad input is refused with a sentence that says what to fix', () => {

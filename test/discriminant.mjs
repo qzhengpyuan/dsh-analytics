@@ -112,4 +112,38 @@ check('cases with a missing value are dropped whole', () => {
   assert.equal(out.model.n, 12, 'the two incomplete cases are gone')
 })
 
+check('non-diagonal within and between matrices give the analytic eigenvalues', () => {
+  const rows = [
+    [1, 4.317, 4.065], [1, 3.254, 3.615], [1, 3.627, 4.216], [1, 3.945, 3.464],
+    [2, -4.86, 0.121], [2, -5.923, -0.329], [2, -5.55, 0.272], [2, -5.232, -0.48],
+    [3, 2.138, -3.511], [3, 1.074, -3.961], [3, 1.447, -3.36], [3, 1.765, -4.112],
+  ]
+  const groups = new Map()
+  for (const [g, x, y] of rows) {
+    if (!groups.has(g)) groups.set(g, [])
+    groups.get(g).push([x, y])
+  }
+  const grand = [0, 1].map((column) => rows.reduce((sum, row) => sum + row[column + 1], 0) / rows.length)
+  const within = [[0, 0], [0, 0]]
+  const between = [[0, 0], [0, 0]]
+  for (const members of groups.values()) {
+    const center = [0, 1].map((column) => members.reduce((sum, row) => sum + row[column], 0) / members.length)
+    for (const row of members) {
+      for (let i = 0; i < 2; i += 1) for (let j = 0; j < 2; j += 1) within[i][j] += (row[i] - center[i]) * (row[j] - center[j])
+    }
+    for (let i = 0; i < 2; i += 1) for (let j = 0; j < 2; j += 1) between[i][j] += members.length * (center[i] - grand[i]) * (center[j] - grand[j])
+  }
+  const det = within[0][0] * within[1][1] - within[0][1] * within[1][0]
+  const inverse = [[within[1][1] / det, -within[0][1] / det], [-within[1][0] / det, within[0][0] / det]]
+  const product = [[0, 0], [0, 0]]
+  for (let i = 0; i < 2; i += 1) for (let j = 0; j < 2; j += 1) product[i][j] = inverse[i][0] * between[0][j] + inverse[i][1] * between[1][j]
+  const trace = product[0][0] + product[1][1]
+  const determinant = product[0][0] * product[1][1] - product[0][1] * product[1][0]
+  const root = Math.sqrt(trace * trace - 4 * determinant)
+  const expected = [(trace + root) / 2, (trace - root) / 2]
+  const out = computeDiscriminant({ variables: numeric(), rows }, { group: 'g', variables: ['x', 'y'] })
+  assert.ok(Math.abs(out.model.eigenvalues[0] - expected[0]) < 1e-3, `first eigenvalue ${out.model.eigenvalues[0]} vs ${expected[0]}`)
+  assert.ok(Math.abs(out.model.eigenvalues[1] - expected[1]) < 1e-3, `second eigenvalue ${out.model.eigenvalues[1]} vs ${expected[1]}`)
+})
+
 console.log(`${checks} checks passed`)

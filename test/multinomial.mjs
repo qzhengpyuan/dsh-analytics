@@ -121,6 +121,28 @@ check('missing values are dropped case by case and the case count follows', () =
   assert.ok(out.notes[0].includes('缺失值按整例剔除'), out.notes[0])
 })
 
+check('a declared missing code in a predictor drops the case like an empty cell', () => {
+  const coded = {
+    variables: [{ name: 'y', type: 'numeric' }, { name: 'x', type: 'numeric', missing: [999] }],
+    rows: [...table.map((row) => [...row]), [1, 999], [0, 999]],
+  }
+  const out = computeMultinomial(coded, { dependent: 'y', independents: ['x'] })
+  assert.equal(out.model.cases, 30, 'the two 999-coded cases are dropped')
+})
+
+check('a rejected non-finite Newton step leaves finite coefficients and says so', () => {
+  const rows = []
+  for (let index = 0; index < 20; index += 1) rows.push([index * 1e200, index < 10 ? 'lo' : 'hi'])
+  const out = computeMultinomial(dataset([['x', 'numeric'], ['g', 'string']], rows), { dependent: 'g', independents: ['x'] })
+  assert.equal(out.model.stepFailed, true)
+  assert.equal(out.model.converged, false)
+  assert.ok(Number.isFinite(out.model.logLikelihood), `log likelihood ${out.model.logLikelihood}`)
+  for (const row of out.table) {
+    for (const cell of row) assert.ok(!/NaN|Infinity/.test(String(cell)), `bad cell ${cell}`)
+  }
+  assert.ok(out.notes.some((note) => note.includes('步长没有接受')), out.notes.join(' | '))
+})
+
 check('the refusals name the reason', () => {
   assert.throws(() => computeMultinomial(binary, { dependent: 'nope', independents: ['x'] }), /没有这个变量：nope/)
   assert.throws(() => computeMultinomial(binary, { dependent: 'y', independents: [] }), /至少要一个自变量/)

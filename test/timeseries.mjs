@@ -92,6 +92,16 @@ check('missing cases are dropped but the original case numbers are kept', () => 
   assert.deepEqual(out.tables[1].matrix.map((row) => row[0]).slice(1), ['1', '3', '4'])
 })
 
+check('a declared missing code is dropped like a blank case', () => {
+  const dataset = {
+    variables: [{ name: 'y', type: 'numeric', missing: [999] }],
+    rows: [[1], [999], [3], [4]],
+  }
+  const out = computeTimeSeries(dataset, { variable: 'y', method: 'ma', span: 1 })
+  assert.deepEqual(out.model.cases, [1, 3, 4])
+  assert.deepEqual(out.model.values, [1, 3, 4])
+})
+
 check('the guards name the variable and the bound that failed', () => {
   const dataset = series([1, 2, 3])
   assert.throws(() => computeTimeSeries(dataset, {}), /要选一个时间序列变量/)

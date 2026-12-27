@@ -210,6 +210,26 @@ check('the exact p of Pearson chi-square and the likelihood ratio come from the 
   assert.equal(describeChiSquareExact(null), null)
 })
 
+check('fisher refuses to silently turn a large 2x2 table into Monte Carlo', () => {
+  assert.throws(() => fisherExact([[600, 500], [500, 600]]), /无法精确枚举/, 'too many fillings is an error, not a sample')
+  // An explicit cap of 0 is no longer mistaken for "not given": it triggers the sampler.
+  const capped = exactTest([[3, 1], [1, 3]], { maxTables: 0, simulations: 100, seed: 1 })
+  assert.equal(capped.method, 'monte-carlo')
+  assert.equal(capped.simulations, 100)
+})
+
+check('alpha must be in (0, 1) and the confidence interval label follows it', () => {
+  const big = [[200, 150, 120], [150, 200, 130], [100, 90, 80]]
+  assert.throws(() => exactTest(big, { alpha: 1.5, seed: 1 }), /置信水平 alpha/)
+  assert.throws(() => exactTest(big, { alpha: 0, seed: 1 }), /置信水平 alpha/)
+  const wide = exactTest(big, { seed: 7, alpha: 0.99 })
+  const narrow = exactTest(big, { seed: 7, alpha: 0.95 })
+  assert.ok(wide.high - wide.low > narrow.high - narrow.low, 'a higher level gives a wider interval')
+  assert.ok(describeExact(wide).includes('99% 区间'), describeExact(wide))
+  assert.ok(describeExact(narrow).includes('95% 区间'), describeExact(narrow))
+  assert.throws(() => exactTest(big, { maxTables: 1, simulations: 0 }), /抽样次数要是正整数/)
+})
+
 Promise.all(pending).then(() => {
   console.log(`\n${checks} checks passed in test/exact.mjs`)
   if (checks < 13) process.exitCode = 1

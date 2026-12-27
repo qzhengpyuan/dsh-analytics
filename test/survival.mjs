@@ -93,6 +93,14 @@ check('missing times and missing flags drop out instead of becoming zeros', () =
   assert.deepEqual(model.groups[0].curve.map((point) => point.time), [1, 3])
 })
 
+check('any non-zero event code counts as an event, zero is censoring', () => {
+  const rows = [[1, 1], [2, 2], [3, 0], [4, 7]]
+  const model = computeKaplanMeier(dataset(rows), { time: 't', event: 'e' })
+  assert.equal(model.groups[0].events, 3, 'codes 1, 2 and 7 are all events')
+  assert.equal(model.groups[0].censored, 1, 'only 0 is censored')
+  assert.deepEqual(model.groups[0].curve.map((point) => point.time), [1, 2, 4])
+})
+
 check('a text time or text event variable is refused by name', () => {
   const text = {
     variables: [{ name: 't', type: 'string' }, { name: 'e', type: 'numeric' }],
@@ -169,6 +177,11 @@ check('a curve that ends at zero gets a collapsed band, not NaN', () => {
   }
   const svg = renderSvg(model)
   assert.doesNotMatch(svg, /NaN|Infinity/, 'no non-finite attribute reaches the markup')
+})
+
+check('restricted mean integrates the unrounded survival curve', () => {
+  const model = computeKaplanMeier(dataset([[1, 1], [2, 1], [5, 1]]), { time: 't', event: 'e' })
+  assert.equal(model.groups[0].mean, 2.6667, `restricted mean ${model.groups[0].mean}`)
 })
 
 console.log(`${checks} checks passed`)

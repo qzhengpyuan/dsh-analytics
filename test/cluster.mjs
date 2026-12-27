@@ -91,6 +91,17 @@ check('k clusters cut the tree and every case lands in one group', () => {
   assert.equal(members.length, points.length + 1, 'one row per case plus the header')
 })
 
+check('the next-stage column points to the merge that consumes each new cluster', () => {
+  const out = computeHierarchicalClustering(dataset([[0, 0], [1, 0], [10, 0]]), { variables: ['x', 'y'] })
+  const schedule = out.tables[0].matrix
+  assert.equal(schedule.length, 3, 'header plus two merges')
+  assert.equal(schedule[1][1], '1')
+  assert.equal(schedule[1][2], '2')
+  assert.equal(schedule[1][6], '2', 'the first merge is merged again at stage 2')
+  assert.equal(schedule[2][1], '1,2', 'the new cluster label names the two merged leaves')
+  assert.equal(schedule[2][6], '0', 'the final merge never happens again')
+})
+
 check('single and complete linkage differ where the tree forks', () => {
   const single = computeHierarchicalClustering(dataset(), { variables: ['x', 'y'], linkage: 'single' })
   const complete = computeHierarchicalClustering(dataset(), { variables: ['x', 'y'], linkage: 'complete' })
@@ -128,6 +139,16 @@ check('a missing value drops the whole case and a text predictor is named', () =
   assert.throws(() => computeHierarchicalClustering(dataset(), { variables: ['x'], linkage: 'median' }), /不认识的连接方法：median/)
 })
 
+check('a declared missing code excludes the case before clustering', () => {
+  const custom = {
+    variables: [{ name: 'x', type: 'numeric', missing: [99] }, { name: 'y', type: 'numeric' }],
+    rows: [[99, 1], [1, 1], [2, 2], [10, 10]],
+  }
+  const out = computeHierarchicalClustering(custom, { variables: ['x', 'y'] })
+  assert.equal(out.model.n, 3, 'the 99-coded case is not a point')
+  assert.deepEqual(out.model.labels, ['2', '3', '4'])
+})
+
 check('the dendrogram puts the last merge at the top and leaves in label order', () => {
   const chart = computeDendrogram(dataset(), { variables: ['x', 'y'] })
   assert.equal(chart.kind, 'dendrogram')
@@ -138,6 +159,13 @@ check('the dendrogram puts the last merge at the top and leaves in label order',
   assert.match(chart.title, /系统聚类树状图/)
   assert.match(chart.title, /组间平均连接/)
   assert.equal(chart.maxLeafLabels, 40, 'the drawing stops printing case numbers past forty leaves')
+})
+
+check('a missing first case still builds a dendrogram from the surviving labels', () => {
+  const chart = computeDendrogram(dataset([[null, 2], ...points]), { variables: ['x', 'y'] })
+  assert.equal(chart.leaves, points.length, 'all five complete cases are leaves')
+  assert.equal(chart.root.leaves, points.length)
+  assert.deepEqual(chart.labels, ['2', '3', '4', '5', '6'])
 })
 
 console.log(`${checks} checks passed`)

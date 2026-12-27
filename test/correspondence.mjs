@@ -3,6 +3,7 @@
 // Σ 行质量 × 行坐标² = σ²、两维坐标按质量加权正交、奇异值平方和 = 卡方/个案数。
 import assert from 'node:assert/strict';
 import { caCore, computeCorrespondence } from '../lib/correspondence.js';
+import { labelFor } from '../lib/util.js';
 
 let checks = 0;
 function check(name, run) {
@@ -143,6 +144,67 @@ check('the chart model carries every point once', () => {
   assert.deepEqual(out.chart.rows.map((point) => point.label), ['A', 'B']);
   assert.ok(Number.isFinite(out.chart.rows[0].x) && Number.isFinite(out.chart.rows[0].y), '行点坐标是有限数值');
   assert.match(out.chart.xLabel, /维 1（100\.0%）/, '第一维解释了全部惯量');
+});
+
+check('util.labelFor reads both object and array value labels', () => {
+  const objectVar = { name: 'a', valueLabels: { 1: '研发', 2: '销售' } };
+  const arrayVar = { name: 'b', valueLabels: [{ value: 1, label: '研发' }, { value: 2, label: '销售' }] };
+  assert.equal(labelFor(objectVar, 1), '研发');
+  assert.equal(labelFor(objectVar, '2'), '销售');
+  assert.equal(labelFor(objectVar, 3), '3');
+  assert.equal(labelFor(arrayVar, 1), '研发');
+  assert.equal(labelFor(arrayVar, '2'), '销售');
+  assert.equal(labelFor(arrayVar, 3), '3');
+  assert.equal(labelFor({ name: 'c' }, 'x'), 'x');
+});
+
+check('object-form and array-form value labels reach the row and column points', () => {
+  const rows = [];
+  for (const [row, column, times] of [['A', 'X', 10], ['A', 'Y', 4], ['B', 'X', 4], ['B', 'Y', 12]]) {
+    for (let index = 0; index < times; index += 1) rows.push([row, column]);
+  }
+  const out = computeCorrespondence({
+    variables: [
+      { name: 'r', type: 'string', valueLabels: { A: '甲', B: '乙' } },
+      { name: 'c', type: 'string', valueLabels: [{ value: 'X', label: '西' }, { value: 'Y', label: '东' }] },
+    ],
+    rows,
+  }, { row: 'r', column: 'c' });
+  assert.deepEqual(out.model.rows, ['A（甲）', 'B（乙）']);
+  assert.deepEqual(out.model.columns, ['X（西）', 'Y（东）']);
+});
+
+check('numeric scale variables are accepted as categories and labelled', () => {
+  const rows = [];
+  for (const [row, column, times] of [[1, 'X', 10], [1, 'Y', 4], [2, 'X', 4], [2, 'Y', 12]]) {
+    for (let index = 0; index < times; index += 1) rows.push([row, column]);
+  }
+  const out = computeCorrespondence({
+    variables: [
+      { name: 'r', type: 'numeric', measure: 'scale', valueLabels: { 1: '研发', 2: '销售' } },
+      { name: 'c', type: 'string' },
+    ],
+    rows,
+  }, { row: 'r', column: 'c' });
+  assert.deepEqual(out.model.rows, ['1（研发）', '2（销售）']);
+  assert.deepEqual(out.model.columns, ['X', 'Y']);
+});
+
+check('the model keeps every requested dimension, not only two', () => {
+  const rows = [];
+  for (let row = 0; row < 4; row += 1) {
+    for (let column = 0; column < 4; column += 1) {
+      const count = row === column ? 60 : 20;
+      for (let repeat = 0; repeat < count; repeat += 1) rows.push([`r${row}`, `c${column}`]);
+    }
+  }
+  const out = computeCorrespondence({
+    variables: [{ name: 'r', type: 'string' }, { name: 'c', type: 'string' }],
+    rows,
+  }, { row: 'r', column: 'c', dimensions: 3 });
+  assert.equal(out.model.singular.length, 3);
+  assert.ok(out.model.rowCoordinates.every((point) => point.length === 3), 'row coordinates keep dimension 3');
+  assert.ok(out.model.columnCoordinates.every((point) => point.length === 3), 'column coordinates keep dimension 3');
 });
 
 check('missing cases are dropped whole and reported', () => {

@@ -73,6 +73,15 @@ check('a worse group gets a hazard ratio above one', () => {
   assert.equal(cox.model.converged, true, 'this model converges')
 })
 
+check('event codes other than 1 are events and zero is censoring', () => {
+  const recoded = distinct.map(([time, event, group]) => [time, event === 1 ? 2 : 0, group])
+  const plain = computeCox(dataset(distinct), { time: 't', event: 'e', covariates: ['g'] })
+  const coded = computeCox(dataset(recoded), { time: 't', event: 'e', covariates: ['g'] })
+  assert.equal(coded.model.events, plain.model.events, 'code 2 is not silently censored')
+  assert.equal(coded.matrix[1][1], plain.matrix[1][1])
+  assert.ok(Math.abs(coded.model.logLikelihood - plain.model.logLikelihood) < 1e-9)
+})
+
 check('the table has one row per covariate and names the ties method', () => {
   const cox = computeCox(dataset(distinct), { time: 't', event: 'e', covariates: ['g'] })
   assert.equal(cox.matrix.length, 2, 'a header plus one row')
@@ -388,6 +397,22 @@ check('strata refusals name what is wrong in Chinese', () => {
   const sparse = []
   for (let index = 0; index < 30; index += 1) sparse.push([index + 1, index % 3 === 0 ? 1 : 0, index % 2, `L${index}`])
   assert.throws(() => computeCox(strataDataset(sparse), { time: 't', event: 'e', covariates: ['x'], strata: 's' }), /分层太多了/)
+})
+
+check('an information matrix that cannot be inverted reports missing standard errors', () => {
+  const rows = [[1, 0, 1], [2, 1, 0], [3, 1, 0], [4, 0, 0], [5, 1, 0], [6, 0, 1], [7, 0, 0], [8, 1, 0], [9, 0, 1], [10, 1, 0], [11, 0, 0], [12, 0, 0], [13, 1, 0]]
+  const out = computeCox(dataset(rows), { time: 't', event: 'e', covariates: ['g'] })
+  const coefficient = out.model.coefficients[0]
+  assert.equal(coefficient.se, null, 'standard error should be missing, not zero')
+  assert.ok(Number.isNaN(coefficient.wald), `Wald should be NaN, got ${coefficient.wald}`)
+  assert.equal(coefficient.p, null)
+  assert.equal(coefficient.ciLow, null)
+  assert.equal(coefficient.ciHigh, null)
+  assert.equal(out.model.inverseFailed, true)
+  assert.equal(out.matrix[1][2], '—')
+  assert.equal(out.matrix[1][3], '—')
+  assert.equal(out.matrix[1][5], '—')
+  assert.ok(out.notes.some((note) => /信息矩阵求逆失败/.test(note)), 'the note names the failed inverse')
 })
 
 

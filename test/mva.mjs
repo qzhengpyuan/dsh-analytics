@@ -28,6 +28,7 @@ check('a blank, a declared code and a non-number all count as missing', () => {
   assert.equal(isMissing(age, 999), true)
   assert.equal(isMissing(age, -1), true)
   assert.equal(isMissing(age, 'abc'), true)
+  assert.equal(isMissing(age, Number.POSITIVE_INFINITY), true)
   assert.equal(isMissing(age, 0), false)
   assert.equal(isMissing(age, 999.5), false)
   const text = { name: 's', position: 2, type: 'string', missing: ['NA'] }
@@ -69,6 +70,17 @@ check('a string variable gets counts only, and says so', () => {
   assert.equal(built.matrix[1][1], '2')
   assert.equal(built.matrix[1][2], '.')
   assert.ok(built.notes.some((note) => note.includes('字符串变量')))
+})
+
+check('non-numeric numeric cells count as missing without a stray note', () => {
+  const data = dataset([variable('a', 1)], [[1], ['abc'], [3], [Number.POSITIVE_INFINITY]])
+  const built = univariateTable(data, ['a'])
+  const row = built.matrix[1]
+  assert.equal(row[1], '2')
+  assert.equal(row[2], '2')
+  assert.equal(row[6], '2')
+  assert.equal(row[7], '50.0%')
+  assert.ok(!built.notes.some((note) => /非数字/.test(note)))
 })
 
 check('patterns are listed most common first, with a running total', () => {

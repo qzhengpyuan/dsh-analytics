@@ -160,6 +160,12 @@ await check('a declared missing code is not a time value', () => {
   assert.equal(out.last, 2)
 })
 
+await check('any non-zero status code is an event, zero is censoring', () => {
+  const out = computeLifeTable(dataset([[1, 1, 'A'], [2, 2, 'A'], [3, 0, 'A']]), { time: 't', status: 's', interval: 100 })
+  assert.equal(cell(out, 1, '期内事件数'), '2', 'status codes 1 and 2 are both events')
+  assert.equal(cell(out, 1, '期内删失'), '1', 'only 0 is censored')
+})
+
 await check('an event on the last grid boundary is not dropped', () => {
   // [1, 3] 宽 2 ⇒ 一段；3 正好是右端点。变异复验抓到过：最后一段不把右端点上的
   // 事件收进来，那例死亡会被静默丢掉，S 从 0 变成 0.5。
