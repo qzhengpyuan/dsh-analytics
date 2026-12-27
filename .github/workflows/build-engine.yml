@@ -18,10 +18,6 @@ on:
         description: '只跑这些腿（逗号分隔的 platform，空 = 全部）'
         required: false
         default: ''
-      notes:
-        description: '本次构建的说明（可选）'
-        required: false
-        default: ''
   push:
     tags:
       - 'engine-v*'

@@ -5,7 +5,7 @@
 // in the field was the seam between them (an export that only works right after
 // a run, a reopened file that forgets where it came from). This walks the path a
 // person actually takes and asserts at every stop.
-import { mkdtemp, readFile, readdir, writeFile, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WorkspaceRegistry } from '../lib/workspace.js'

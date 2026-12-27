@@ -278,13 +278,25 @@ await check('opening, creating, or closing a dataset forgets the previous sessio
   ws.appendCase({ x: 1 })
   await ws.runSyntax('DESCRIPTIVES VARIABLES=x.')
   assert.ok(ws.lastScript)
+  ws.lastSaveError = { at: 1, where: 'outputs', file: 'outputs.json', message: 'stale save failure' }
+  const resetSignature = JSON.stringify(ws.signature())
+  ws.resetSessionState()
+  assert.equal(ws.lastSaveError, null)
+  assert.equal(ws.signature().lastSaveError, null)
+  assert.notEqual(JSON.stringify(ws.signature()), resetSignature)
   ws.splitBy = ['x']
   ws.weightBy = 'x'
   ws.filterBy = 'x > 0'
   ws.selectIf = 'SELECT IF (x > 0).'
+  ws.lastSaveError = { at: 1, where: 'outputs', file: 'outputs.json', message: 'stale save failure' }
+  const openSignature = JSON.stringify(ws.signature())
   const nextCsv = join(root, 'session-reset-next.csv')
   await writeFile(nextCsv, 'y,z\n1,2\n3,4\n', 'utf8')
   await ws.open(nextCsv)
+  assert.equal(ws.lastSaveError, null)
+  assert.equal(ws.state().lastSaveError, null)
+  assert.equal(ws.signature().lastSaveError, null)
+  assert.notEqual(JSON.stringify(ws.signature()), openSignature)
   assert.deepEqual(ws.splitBy, [])
   assert.equal(ws.weightBy, null)
   assert.equal(ws.filterBy, null)
@@ -298,7 +310,11 @@ await check('opening, creating, or closing a dataset forgets the previous sessio
   ws.weightBy = 'y'
   ws.filterBy = 'y > 0'
   ws.selectIf = 'SELECT IF (y > 0).'
+  ws.lastSaveError = { at: 1, where: 'dataset', file: 'dataset.json', message: 'stale save failure' }
   await ws.createDataset({ variables: [{ name: 'q', type: 'numeric' }] })
+  assert.equal(ws.lastSaveError, null)
+  assert.equal(ws.state().lastSaveError, null)
+  assert.equal(ws.signature().lastSaveError, null)
   assert.deepEqual(ws.splitBy, [])
   assert.equal(ws.weightBy, null)
   assert.equal(ws.filterBy, null)
@@ -311,8 +327,14 @@ await check('opening, creating, or closing a dataset forgets the previous sessio
   ws.weightBy = 'q'
   ws.filterBy = 'q > 0'
   ws.selectIf = 'SELECT IF (q > 0).'
+  ws.lastSaveError = { at: 1, where: 'outputs', file: 'outputs.json', message: 'stale save failure' }
+  const closeSignature = JSON.stringify(ws.signature())
   await ws.close()
   assert.equal(ws.dataset, null)
+  assert.equal(ws.lastSaveError, null)
+  assert.equal(ws.state().lastSaveError, null)
+  assert.equal(ws.signature().lastSaveError, null)
+  assert.notEqual(JSON.stringify(ws.signature()), closeSignature)
   assert.deepEqual(ws.splitBy, [])
   assert.equal(ws.weightBy, null)
   assert.equal(ws.filterBy, null)

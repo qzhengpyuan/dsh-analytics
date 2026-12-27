@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        请先跑一次 `node scripts/doctor.mjs` 或 `npm test`，把失败的套件名贴上来 —— 大部分问题在这一步就能定位。
+        请先跑一次 `npm run doctor` 或 `npm test`，把失败的套件名贴上来 —— 大部分问题在这一步就能定位。
         面板左下角的状态栏能复制版本与引擎信息，请一并贴出。
   - type: input
     id: version
