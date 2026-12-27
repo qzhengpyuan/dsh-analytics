@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
   id: 'dsh-analytics-pspp',
   factory(require) {
     const React = require('react')
-    const { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } = React
+    const { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } = React
 
     // ── language ───────────────────────────────────────────────────────────────
     // The panel is written in Chinese, and every Chinese string it shows doubles
@@ -860,6 +860,9 @@ const SHORTCUTS = [
   --ap-button: var(--ap-surface);
   --ap-head-1: var(--ap-head);
   --ap-line-subtle: var(--ap-line);
+  --ap-field: var(--ap-panel);
+  --ap-border: var(--ap-line-2);
+  --ap-ok: var(--dsw-alias-state-success-primary, #2e7d32);
 }
 
 /* Dark scheme: SPSS has no dark mode, but every tint above has to stay legible
@@ -928,6 +931,10 @@ body[data-ds-dark-theme] .ap-root {
   box-shadow:inset 1px 1px 0 var(--ap-line), inset -1px -1px 0 var(--ap-line); }
 .ap-tool:active { box-shadow:inset 1px 1px 2px color-mix(in srgb, var(--ap-text) 30%, transparent); }
 .ap-tool:disabled { opacity:.45; }
+.ap-btn { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-height:24px; padding:2px 10px;
+  font:inherit; color:var(--ap-text); background:var(--ap-panel); border:1px solid var(--ap-line-2); border-radius:2px; cursor:default; }
+.ap-btn:hover { background:var(--ap-hover); border-color:var(--ap-line-3); }
+.ap-btn:disabled { opacity:.45; }
 /* 图标按钮：SPSS 的工具栏只有图，字在 title 里（也是读屏名） */
 .ap-icon-btn { width:26px; min-width:26px; padding:0; }
 .ap-icon { flex:none; display:block; }
@@ -1203,6 +1210,8 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
 .ap-has-sub > .ap-sub-pop { display:none; position:absolute; left:100%; top:-4px; min-width:200px;
   background:var(--ap-panel); border:1px solid var(--ap-line-2); box-shadow:2px 2px 2px color-mix(in srgb, var(--ap-text) 22%, transparent); padding:2px 0; z-index:45; }
 .ap-has-sub:hover > .ap-sub-pop { display:block; }
+.ap-has-sub.ap-sub-open > .ap-sub-pop { display:block; }
+.ap-has-sub.ap-sub-open > button { background:var(--ap-hover); }
 .ap-has-sub > .ap-sub-pop.ap-sub-left { left:auto; right:100%; }
 /* 两边都放不下（380px 的侧栏）时压在弹层上：重叠但每一项都点得到，比被裁掉强。 */
 .ap-has-sub > .ap-sub-pop.ap-sub-overlap { left:0; top:0; }
@@ -1278,14 +1287,19 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
 .ap-row { display:flex; gap:8px; align-items:center; }
 /* 11px 是正文下限：说明文字/状态栏之外不再出现更小的字 */
 .ap-hint { color:var(--ap-text-2); font-size:11px; }
+.ap-error { color:var(--ap-danger); }
+.ap-textarea { width:100%; background:var(--ap-panel); color:var(--ap-text); border:1px solid var(--ap-line-3);
+  border-radius:2px; padding:4px 6px; font:inherit; resize:vertical; }
+.ap-dlg-search { width:100%; padding:2px 6px; font:inherit; background:var(--ap-panel); color:var(--ap-text);
+  border:1px solid var(--ap-line-3); border-radius:2px; }
 .ap-suggest { display:flex; flex-wrap:wrap; gap:4px; align-items:center; margin-top:4px; }
 .ap-keys { display:flex; flex-direction:column; gap:12px; }
 .ap-keys-group { display:flex; flex-direction:column; gap:4px; }
 .ap-keys-title { font-weight:600; color:var(--ap-text); }
-.ap-keys-row { display:flex; gap:10px; align-items:baseline; }
-.ap-keys-key { font-family:var(--ap-mono, monospace); font-size:11px; color:var(--ap-text-2); min-width:230px; }
+.ap-keys-row { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+.ap-keys-key { font-family:var(--ap-mono, monospace); font-size:11px; color:var(--ap-text-2); flex:0 0 180px; min-width:0; overflow-wrap:anywhere; }
 .ap-keys-what { color:var(--ap-text); }
-.ap-finder { display:flex; flex-direction:column; gap:6px; min-width:420px; }
+.ap-finder { display:flex; flex-direction:column; gap:6px; width:100%; max-width:100%; min-width:0; }
 .ap-finder-input { width:100%; box-sizing:border-box; padding:4px 6px; font:inherit; font-size:12px;
   background:var(--ap-field); color:var(--ap-text); border:1px solid var(--ap-line-2); border-radius:3px; }
 .ap-finder-count { color:var(--ap-text-3); font-size:11px; }
@@ -1297,7 +1311,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
 .ap-finder-row:hover, .ap-finder-row.is-active { background:var(--ap-hover); }
 .ap-finder-row.is-disabled { color:var(--ap-text-3); cursor:default; }
 .ap-finder-empty { padding:8px; color:var(--ap-text-3); font-size:11px; }
-.ap-sent { display:flex; flex-direction:column; gap:6px; min-width:520px; max-height:420px; }
+.ap-sent { display:flex; flex-direction:column; gap:6px; width:100%; max-width:100%; min-width:0; max-height:420px; }
 .ap-sent-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .ap-sent-count { color:var(--ap-text-3); font-size:11px; }
 .ap-sent-list { display:flex; flex-direction:column; gap:6px; overflow-y:auto; }
@@ -1370,9 +1384,9 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
 .ap-settings-row input[type=number], .ap-settings-row select { width: 220px; }
 .ap-settings-lines { width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; padding: 4px 6px; resize: vertical; }
 .ap-settings-actions { display: flex; gap: 8px; }
-.ap-settings-problems { border: 1px solid #e0b4b4; background: #fdf3f3; padding: 6px 8px; font-size: 12px; }
+.ap-settings-problems { border: 1px solid var(--ap-danger); background: color-mix(in srgb, var(--ap-danger) 8%, var(--ap-panel)); padding: 6px 8px; font-size: 12px; }
 .ap-settings-problems ul { margin: 4px 0 0 18px; padding: 0; }
-.ap-settings-ok { color: #2e7d32; }
+.ap-settings-ok { color: var(--ap-ok); }
 .ap-settings-deploy { border-top: 1px solid var(--ap-line); padding-top: 8px; font-size: 12px; }
 .ap-dir { height:220px; overflow:auto; border:1px solid var(--ap-line-3); background:var(--ap-panel); }
 .ap-dir button { display:block; width:100%; text-align:left; border:0; background:none; font:inherit; padding:2px 8px; }
@@ -1422,6 +1436,9 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
 
     /* ------------------------------------------------------------- dialogs */
 
+    // 只让最上层的对话框响应 Esc/Tab：子对话框叠在父对话框上时两者都能收到 keydown。
+    const MODAL_STACK = []
+
     // SPSS's dialog footer runs 确定 / 粘贴 / 重置 / 取消 / 帮助, left to right,
     // with 确定 carrying the double border. 粘贴/重置/帮助 only appear for the
     // dialogs that can actually honour them (the analysis dialogs), because a
@@ -1430,9 +1447,59 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       title, children, onOk, onCancel, okText = '确定', cancelText = '取消', okDisabled, wide, leading, hideCancel,
       onPaste, onReset, onHelp,
     }) {
+      const titleId = useId()
+      const dialogRef = useRef(null)
+      const cancelRef = useRef(onCancel)
+      cancelRef.current = onCancel
+      const entryRef = useRef(null)
+      useEffect(() => {
+        const entry = { current: null }
+        entryRef.current = entry
+        MODAL_STACK.push(entry)
+        const previous = document.activeElement
+        const node = dialogRef.current
+        if (node && !node.contains(document.activeElement)) {
+          const first = node.querySelector('input, select, textarea, button:not([disabled]), [tabindex]:not([tabindex="-1"])')
+          if (first?.focus) first.focus()
+          else node.focus?.()
+        }
+        const focusable = () => {
+          if (!node) return []
+          return [...node.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+            .filter((item) => item.getAttribute?.('aria-hidden') !== 'true')
+        }
+        const onKey = (event) => {
+          if (MODAL_STACK[MODAL_STACK.length - 1] !== entry) return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            cancelRef.current?.()
+            return
+          }
+          if (event.key !== 'Tab') return
+          const list = focusable()
+          if (list.length === 0) { event.preventDefault(); node?.focus?.(); return }
+          const first = list[0]
+          const last = list[list.length - 1]
+          if (event.shiftKey && (document.activeElement === first || !node.contains(document.activeElement))) {
+            event.preventDefault()
+            last.focus()
+          } else if (!event.shiftKey && (document.activeElement === last || !node.contains(document.activeElement))) {
+            event.preventDefault()
+            first.focus()
+          }
+        }
+        document.addEventListener('keydown', onKey, true)
+        return () => {
+          document.removeEventListener('keydown', onKey, true)
+          const at = MODAL_STACK.lastIndexOf(entry)
+          if (at >= 0) MODAL_STACK.splice(at, 1)
+          if (previous && typeof previous.focus === 'function' && previous.isConnected) previous.focus()
+        }
+      }, [])
       return h('div', { className: 'ap-modal-mask', onMouseDown: (event) => { if (event.target === event.currentTarget) onCancel?.() } },
-        h('div', { className: `ap-modal ${wide ? 'ap-wide' : ''}`, role: 'dialog' },
-          h('div', { className: 'ap-modal-title' }, title),
+        h('div', { className: `ap-modal ${wide ? 'ap-wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, ref: dialogRef, tabIndex: -1 },
+          h('div', { className: 'ap-modal-title', id: titleId }, title),
           h('div', { className: 'ap-modal-body' }, children),
           h('div', { className: 'ap-modal-foot' },
             h('div', { className: 'ap-modal-foot-left' }, leading ?? null),
@@ -1768,10 +1835,19 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
         const firstFoot = rows.findIndex((row) => row.at >= footAt)
         if (firstFoot > headerRows) bodyEnd = firstFoot
       }
-      const body = rows.slice(headerRows, bodyEnd)
+      const markNumeric = (rowHtml) => String(rowHtml).replace(/<td(\s[^>]*)?>([\s\S]*?)<\/td>/gi, (whole, attrs = '', inner) => {
+        const plain = inner.replace(/<[^>]+>/g, '').trim()
+        if (!plain || !isNumericCell(plain)) return whole
+        if (/\bclass\s*=/.test(attrs)) {
+          return `<td${attrs.replace(/class\s*=\s*(["'])(.*?)\1/i, (match, quote, value) => `class=${quote}${value} ap-num${quote}`)}>${inner}</td>`
+        }
+        return `<td${attrs} class="ap-num">${inner}</td>`
+      })
+      const originalBody = rows.slice(headerRows, bodyEnd)
+      const body = originalBody.map((row) => ({ ...row, html: markNumeric(row.html) }))
       if (body.length === 0) return null
       const first = rows[headerRows]
-      const last = body[body.length - 1]
+      const last = originalBody[originalBody.length - 1]
       const columns = Math.max(1, (body[0].html.match(/<t[dh]\b/gi) ?? []).length)
       return {
         prefix: text.slice(0, first.at),
@@ -2135,7 +2211,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       return { labels, problems }
     }
 
-    function ValueLabelDialog({ variables, initial, onClose, onAssign }) {
+    function ValueLabelDialog({ variables, initial, onClose, onAssign, setBrowser, pendingFile, fileToken }) {
       const [target, setTarget] = useState(initial ?? variables[0]?.name ?? '')
       const [text, setText] = useState('')
       const [fileName, setFileName] = useState(null)
@@ -2155,12 +2231,8 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
         }
       }
       useEffect(() => {
-        if (readFile.pending) return
-        readFile.pending = true
-        const pending = LABEL_FILE_PICKED
-        LABEL_FILE_PICKED = null
-        if (pending) readFile(pending)
-      }, [])
+        if (pendingFile) readFile(pendingFile)
+      }, [pendingFile, fileToken])
       const parsed = useMemo(() => parseValueLabelLines(text), [text])
       const count = Object.keys(parsed.labels).length
       // A Likert block or a set of yes/no items always shares one code table;
@@ -2210,7 +2282,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
           }),
           tr('同时套用到另外 {0} 个同类型变量（{1}{2}）', siblings.length, siblings.slice(0, 3).map((variable) => variable.name).join(' / '), siblings.length > 3 ? ' …' : ''))
         : null,
-      h('div', { className: 'ap-hint', style: error ? { color: '#a33' } : null }, error ?? preview))
+      h('div', { className: error ? 'ap-hint ap-error' : 'ap-hint' }, error ?? preview))
     }
 
 
@@ -2297,7 +2369,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       h('label', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
         h('input', { type: 'checkbox', checked: includeEmpty, onChange: (event) => setIncludeEmpty(event.target.checked) }),
         '把没人勾的类别也列出来（计数为 0）'),
-      h('div', { className: 'ap-hint', style: error ? { color: '#a33' } : null },
+      h('div', { className: error ? 'ap-hint ap-error' : 'ap-hint' },
         error ?? 'PSPP 只把定义存进字典、不会替我们算；频数与交叉表由本插件在数据上直接统计。'))
     }
 
@@ -3627,7 +3699,7 @@ function normalizeChoices(list) {
       return start
     }
 
-    function AnalysisDialog({ spec, variables, rows, onRun, onClose, onPaste, initial = null }) {
+    function AnalysisDialog({ spec, variables, rows, onRun, onClose, onPaste, initial = null, busy = false }) {
       const fields = spec.fields ?? []
       const groups = spec.groups ?? []
       // Named factories so 重置 can rebuild exactly what opening the dialog did.
@@ -3642,6 +3714,8 @@ function normalizeChoices(list) {
       // SPSS highlights one variable in the list and moves it with ▶; the
       // checkboxes stay as the fast path for people used to ticking.
       const [current, setCurrent] = useState(null)
+      const [variableQuery, setVariableQuery] = useState('')
+      const submitting = useRef(false)
       const activeField = fields.find((field) => field.key === active) ?? fields[0] ?? null
       const setValue = (key, value) => setValues((current) => ({ ...current, [key]: value }))
       const setFlag = (groupKey, itemKey, value) => setFlags((current) => ({
@@ -3706,12 +3780,26 @@ function normalizeChoices(list) {
         setValue(field.key, list.includes(name) ? list.filter((entry) => entry !== name) : [...list, name])
       }
 
+      const query = variableQuery.trim().toLowerCase()
+      const filteredVariables = variables.filter((variable) => !query
+        || String(variable.name).toLowerCase().includes(query)
+        || String(variable.label ?? '').toLowerCase().includes(query))
       const variableList = h('div', { className: 'ap-dlg-left' },
         h('div', { className: 'ap-dlg-caption' }, '变量列表'),
+        h('input', {
+          className: 'ap-dlg-search',
+          type: 'search',
+          value: variableQuery,
+          placeholder: tr('搜索变量…'),
+          'aria-label': tr('搜索变量'),
+          onChange: (event) => setVariableQuery(event.target.value),
+        }),
         h('div', { className: 'ap-dlg-list' },
           variables.length === 0
             ? h('span', { className: 'ap-hint' }, '没有变量')
-            : variables.map((variable) => {
+            : filteredVariables.length === 0
+              ? h('span', { className: 'ap-hint' }, '没有匹配的变量')
+              : filteredVariables.map((variable) => {
               const chosen = activeField
                 ? (activeField.kind === 'single'
                   ? values[activeField.key] === variable.name
@@ -3899,7 +3987,7 @@ function normalizeChoices(list) {
       return h(Modal, {
         title: spec.title,
         wide: true,
-        okDisabled: !ready,
+        okDisabled: !ready || busy,
         onCancel: onClose,
         leading: groups.map((group) => h('button', {
           key: group.key,
@@ -3915,11 +4003,18 @@ function normalizeChoices(list) {
           setCurrent(null)
           setHelpOpen(false)
           setActive(fields[0]?.key ?? null)
+          setVariableQuery('')
         },
         onHelp: () => setHelpOpen((open) => !open),
-        onOk: () => {
-          const built = spec.build(values, flags, variables)
-          onRun(built, spec)
+        onOk: async () => {
+          if (busy || submitting.current) return
+          submitting.current = true
+          try {
+            const built = spec.build(values, flags, variables)
+            await onRun(built, spec)
+          } finally {
+            submitting.current = false
+          }
         },
       }, body, helpNode, sheetNode)
     }
@@ -4904,6 +4999,14 @@ function normalizeChoices(list) {
         title: '选择个案',
         fields: [{ key: 'expression', kind: 'text', label: '条件表达式', required: true, placeholder: 'score > 60', hint: '不满足条件的个案会被从数据集中删除' }],
         build: (v) => ({ syntax: `SELECT IF ${v.expression}.\nEXECUTE.`, persist: true }),
+      },
+      filter: {
+        title: '筛选个案',
+        hint: '按一个变量临时筛掉取值为 0 或缺失的个案；数据本身不改动，留空并确定即取消筛选。',
+        fields: [{ key: 'variable', kind: 'single', label: '筛选变量（留空取消筛选）' }],
+        build: (v) => (v?.variable
+          ? { syntax: `FILTER BY ${v.variable}.\nEXECUTE.` }
+          : { syntax: 'FILTER OFF.\nEXECUTE.' }),
       },
       weight: {
         title: '加权个案',
@@ -6705,7 +6808,7 @@ function normalizeChoices(list) {
       picks = null, onTogglePick = null, onReportExport = null,
       onReplayRun = null, onInsertRunSyntax = null,
       onEditTable = () => {}, onPairwise = () => {}, onRoc = () => {},
-      onExportItem = () => {}, pngScale = 1, onPickScale = () => {}, onRedrawChart = () => {},
+      onExportItem = () => {}, pngScale = 1, onPickScale = () => {}, onRedrawChart = () => {}, setBrowser,
     }) {
       const [active, setActive] = useState(null)
       // Which big tables the user asked to see in full. View-only, like the
@@ -7325,7 +7428,7 @@ function normalizeChoices(list) {
         h('div', { className: 'ap-row' },
           h('input', { type: 'text', value: manual, onChange: (event) => setManual(event.target.value), style: { flex: 1 } }),
           h('button', { className: 'ap-tool', onClick: () => load(manual) }, '转到')),
-        error ? h('div', { className: 'ap-hint', style: { color: '#a33' } }, error) : null,
+        error ? h('div', { className: 'ap-hint ap-error' }, error) : null,
         extra,
         h('div', { className: 'ap-dir' },
           h('button', { onClick: () => load(parent) }, '.. 上级目录'),
@@ -7341,10 +7444,7 @@ function normalizeChoices(list) {
       )
     }
 
-    // The file picker is a separate dialog state, so the path it returns is
-    // handed back through this slot instead of through the dialog tree.
-    let LABEL_FILE_PICKED = null
-let ITEM_CSV_PENDING = null
+    let ITEM_CSV_PENDING = null
 
     function basenameOf(path) {
       const text = typeof path === 'string' ? path : ''
@@ -7454,6 +7554,7 @@ let ITEM_CSV_PENDING = null
       const sessionId = docId
       const tabPath = typeof tab?.path === 'string' ? tab.path : (typeof tab?.meta?.openPath === 'string' ? tab.meta.openPath : '')
       const [st, setSt] = useState(null)
+      const [loadError, setLoadError] = useState(null)
       // Language travels with the state (the host reads it from settings.json),
       // so an open panel follows a switch in the panel's own settings page.
       const locale = st?.locale === 'en' ? 'en' : 'zh'
@@ -7569,6 +7670,7 @@ let ITEM_CSV_PENDING = null
       const [convertPath, setConvertPath] = useState('')
       const [view, setView] = useState('data')
       const [menu, setMenu] = useState(null)
+      const [subOpen, setSubOpen] = useState(null)
       const [dialog, setDialog] = useState(null)
       const [toast, setToast] = useState(null)
       // 弹层与子菜单的位置都是量出来的：侧栏只有 380–520px，而弹层 220px、子菜单
@@ -7578,11 +7680,12 @@ let ITEM_CSV_PENDING = null
       const [subSide, setSubSide] = useState('right')
       const rootRef = useRef(null)
       const menuBarRef = useRef(null)
+      useEffect(() => { setSubOpen(null) }, [menu])
       // Which multiple response set the panel is reading, and how its
       // frequency table is laid out.
       const [activeMr, setActiveMr] = useState(null)
       const [mrPercentBase, setMrPercentBase] = useState('responses')
-      const [mrOpen, setMrOpen] = useState(false)
+      const [mrOpen, setMrOpen] = useState(true)
       // Report card: which output items the document should contain. The
       // export replays their syntax, so the selection is by item id.
       const [reportPick, setReportPick] = useState(() => new Set())
@@ -7758,6 +7861,11 @@ let ITEM_CSV_PENDING = null
         try { return JSON.parse(localStorage.getItem('ap.colWidths') ?? '{}') ?? {} } catch { return {} }
       })
       const setColWidth = useCallback((name, width) => {
+        if (name === null) {
+          setColWidths({})
+          try { localStorage.removeItem('ap.colWidths') } catch { /* quota */ }
+          return
+        }
         setColWidths((current) => {
           const next = { ...current }
           if (width === null) delete next[name]
@@ -7789,14 +7897,14 @@ let ITEM_CSV_PENDING = null
       const [labelsDialog, setLabelsDialog] = useState(null)
 
       const toastTimer = useRef(0)
-      const notify = (message) => {
+      const notify = useCallback((message) => {
         setToast(message)
         // Keep the handle: two notices in a row used to leave the first timer
         // running, and it cleared the second toast about a second after it
         // appeared (which is exactly when a user is still reading it).
         if (toastTimer.current) window.clearTimeout(toastTimer.current)
         toastTimer.current = window.setTimeout(() => { toastTimer.current = 0; setToast(null) }, 5000)
-      }
+      }, [])
 
       // The bar shows a tip the moment the pointer lands on an icon. The native
       // title attribute cannot be timed (the delay is the OS's), so the bar drives
@@ -7879,7 +7987,7 @@ let ITEM_CSV_PENDING = null
         notify(tr('正在检查更新…'))
         try {
           const answer = await api('api/update')
-          const current = answer.current ?? state?.version ?? '?'
+          const current = answer.current ?? st?.version ?? '?'
           if (answer.error) notify(tr('检查更新失败：{0}', answer.error))
           else if (answer.newer) notify(tr('有新版本 {0}（当前 {1}）：{2}', answer.latest, current, answer.url))
           else notify(tr('已是最新版本（{0}）', current))
@@ -8137,8 +8245,16 @@ let ITEM_CSV_PENDING = null
 
 
       useEffect(() => {
-        refresh().catch((error) => notify(error.message))
-      }, [refresh])
+        let alive = true
+        setLoadError(null)
+        refresh()
+          .then(() => { if (alive) setLoadError(null) })
+          .catch((error) => {
+            if (alive) setLoadError(error.message)
+            notify(error.message)
+          })
+        return () => { alive = false }
+      }, [refresh, notify])
 
       // Tell the host which tab is on screen so pspp_* tools follow the panel
       // instead of always hitting the primary dataset.
@@ -8184,6 +8300,8 @@ let ITEM_CSV_PENDING = null
       }, [total, loadRows])
 
       const run = useCallback(async (text, persist, title, pairwise, regression, roc, exact, exactChi, contrasts) => {
+        if (busyRef.current) return
+        busyRef.current = true
         setBusy(true)
         try {
           const value = await api('api/run', { sessionId, syntax: text, persist, pairwise, regression, roc, exact: exact === true, exactChi: exactChi === true, contrasts: contrasts ?? null })
@@ -8212,6 +8330,7 @@ let ITEM_CSV_PENDING = null
         } catch (error) {
           notify(error.message)
         } finally {
+          busyRef.current = false
           setBusy(false)
         }
       }, [sessionId, loadRows, rememberRun])
@@ -9075,12 +9194,16 @@ let ITEM_CSV_PENDING = null
       // the panel has no way back to it, so ask first.
       const [pendingClose, setPendingClose] = useState(null)
       const closeSession = useCallback(async () => {
-        const value = await api('api/close', { sessionId })
-        setSt(stateOf(value))
-        setRows([])
-        setTotal(0)
-        setSelected(null)
-      }, [sessionId])
+        try {
+          const value = await api('api/close', { sessionId })
+          setSt(stateOf(value))
+          setRows([])
+          setTotal(0)
+          setSelected(null)
+        } catch (error) {
+          notify(error.message)
+        }
+      }, [sessionId, notify])
       const closeDoc = useCallback((id, dirty) => {
         const unsaved = dirty ?? (id === sessionId ? st?.dataset?.dirty === true : false)
         if (unsaved) {
@@ -9088,7 +9211,7 @@ let ITEM_CSV_PENDING = null
           setDialog({ kind: 'close' })
           return
         }
-        if (id === sessionId) closeSession()
+        if (id === sessionId) void closeSession()
         else closeDocNow(id)
       }, [sessionId, st?.dataset?.dirty, closeSession, closeDocNow])
 
@@ -9410,6 +9533,7 @@ let ITEM_CSV_PENDING = null
             { sep: true },
             { label: '排序个案…', action: () => runAnalysis('sort') },
             { label: '选择个案…', action: () => runAnalysis('select') },
+            { label: '筛选个案…', action: () => runAnalysis('filter') },
             { label: '加权个案…', action: () => runAnalysis('weight') },
             { label: '关闭加权', action: () => run('WEIGHT OFF.\nEXECUTE.', true, '关闭加权') },
             { label: '拆分文件…', action: () => runAnalysis('split') },
@@ -9691,14 +9815,23 @@ let ITEM_CSV_PENDING = null
         ? h('div', { key: `sep-${index}`, className: 'ap-sep' })
         : h('div', {
           key: item.label,
-          className: item.sub ? 'ap-has-sub' : undefined,
+          className: item.sub ? `ap-has-sub${subOpen === item.label ? ' ap-sub-open' : ''}` : undefined,
           style: { position: 'relative' },
         },
         h('button', {
+          role: 'menuitem',
           disabled: item.disabled === true,
-          onClick: () => { if (!item.sub) runAction(item.action) },
+          'aria-haspopup': item.sub ? 'menu' : undefined,
+          'aria-expanded': item.sub ? String(subOpen === item.label) : undefined,
+          onClick: () => {
+            if (item.sub) {
+              setSubOpen((current) => (current === item.label ? null : item.label))
+              return
+            }
+            runAction(item.action)
+          },
         }, ...menuLabel(item.label), item.sub ? h('span', { className: 'ap-sub' }, '▸') : null),
-        item.sub ? h('div', { className: `ap-sub-pop ap-sub-${subSide}` }, renderMenuItems(item.sub)) : null))
+        item.sub ? h('div', { className: `ap-sub-pop ap-sub-${subSide}`, role: 'menu' }, renderMenuItems(item.sub)) : null))
 
       // SPSS puts the open dataset's shape at the left of the status bar and
       // the engine/status chatter at the right. Keeping the two strings apart
@@ -9753,6 +9886,20 @@ let ITEM_CSV_PENDING = null
           : null,
       ].filter(Boolean)
 
+      const retryLoad = () => {
+        setLoadError(null)
+        refresh().then(() => setLoadError(null)).catch((error) => {
+          setLoadError(error.message)
+          notify(error.message)
+        })
+      }
+      const loadingView = loadError
+        ? h('div', { className: 'ap-empty' },
+          h('div', null, '加载失败'),
+          h('div', { className: 'ap-error' }, loadError),
+          h('button', { className: 'ap-tool', onClick: retryLoad }, '重试'))
+        : h('div', { className: 'ap-empty', role: 'status' }, '正在加载数据…')
+
       return h('div', {
         className: 'ap-root',
         ref: rootRef,
@@ -9787,7 +9934,7 @@ let ITEM_CSV_PENDING = null
         },
       },
         dragging ? h('div', { className: 'ap-drop' }, '松开即可打开这个数据文件') : null,
-        st?.mrSets?.length > 0
+        st?.mrSets?.length > 0 && mrOpen
           ? h(MrPanel, {
             sets: st.mrSets,
             variables,
@@ -9851,6 +9998,8 @@ let ITEM_CSV_PENDING = null
           menus.map((entry) => h('div', { key: entry.label, className: 'ap-menu-item' },
             h('button', {
               className: `ap-menu-button ${menu === entry.label ? 'ap-open' : ''}`,
+              'aria-haspopup': 'menu',
+              'aria-expanded': menu === entry.label,
               onClick: () => setMenu(menu === entry.label ? null : entry.label),
             }, entry.label),
             menu === entry.label
@@ -9859,6 +10008,7 @@ let ITEM_CSV_PENDING = null
                 // panel and the submenu picks whichever side still has room.
                 // Both are measured when the menu opens, not guessed.
                 className: 'ap-menu-pop',
+                role: 'menu',
                 style: menuOffset ? { left: menuOffset } : undefined,
               }, renderMenuItems(entry.items))
               : null))),
@@ -9904,7 +10054,7 @@ let ITEM_CSV_PENDING = null
           h('button', {
             className: 'ap-tool ap-icon-btn', title: '清除输出', 'aria-label': '清除输出', onClick: () => command('clear'),
           }, apIcon('clear')),
-          busy ? h('span', { className: 'ap-hint' }, '处理中…') : null),
+          null),
         // Above the document tabs, below the toolbar: a notice, not a
         // replacement — the panel keeps working without the preset.
         presetId && presetId !== 'analytics' && !presetBannerHidden
@@ -9943,10 +10093,12 @@ let ITEM_CSV_PENDING = null
         h('div', { className: 'ap-body' },
           view === 'data'
             ? (!st?.dataset
-              ? h('div', { className: 'ap-empty' },
-                h('div', null, '尚未打开数据集'),
-                h('div', null, h('button', { className: 'ap-tool', onClick: () => setBrowser({ mode: 'open' }) }, '打开数据文件…')),
-                h('div', { className: 'ap-hint' }, '支持 .sav / .por / .csv / .txt / .tsv'))
+              ? (st === null
+                ? loadingView
+                : h('div', { className: 'ap-empty' },
+                  h('div', null, '尚未打开数据集'),
+                  h('div', null, h('button', { className: 'ap-tool', onClick: () => setBrowser({ mode: 'open' }) }, '打开数据文件…')),
+                  h('div', { className: 'ap-hint' }, '支持 .sav / .por / .csv / .txt / .tsv')))
               : h(DataGrid, {
                 variables,
                 rows,
@@ -9983,8 +10135,7 @@ let ITEM_CSV_PENDING = null
                         return next
                       })
                     }
-                    setToast(tr('已粘贴 {0} 个单元格{1}', cells.length, added.length ? tr('（{0}）', added.join('、')) : ''))
-                    window.setTimeout(() => setToast(null), 2500)
+                    notify(tr('已粘贴 {0} 个单元格{1}', cells.length, added.length ? tr('（{0}）', added.join('、')) : ''))
                   } catch (error) {
                     notify(error.message)
                   }
@@ -10064,15 +10215,21 @@ let ITEM_CSV_PENDING = null
                     }
                   },
                   onDelete: async (name) => {
-                    const value = await api('api/variable', { sessionId, action: 'delete', name })
-                    setSt(stateOf(value))
+                    try {
+                      const value = await api('api/variable', { sessionId, action: 'delete', name })
+                      setSt(stateOf(value))
+                    } catch (error) {
+                      notify(error.message)
+                    }
                   },
                   onEditLabels: (variable) => setLabelsDialog({
                     name: variable.name,
                     text: Object.entries(variable.valueLabels ?? {}).map(([key, label]) => `${key}=${label}`).join('\n'),
                   }),
                 })
-                : h('div', { className: 'ap-empty' }, '尚未打开数据集'))
+                : st === null
+                  ? loadingView
+                  : h('div', { className: 'ap-empty' }, '尚未打开数据集'))
               : view === 'syntax'
                 ? h('div', { className: 'ap-syntax' },
                   h(SyntaxEditor, {
@@ -10089,6 +10246,7 @@ let ITEM_CSV_PENDING = null
                 : h(OutputDoc, {
                   items,
                   state: st ?? { id: sessionId },
+                  setBrowser,
                   onEditChart: async (chart) => {
                     // Read the saved options first: the dialog must show what the
                     // chart currently looks like, otherwise 应用 silently clears it.
@@ -10142,15 +10300,21 @@ let ITEM_CSV_PENDING = null
                   onTogglePick: (id) => (id === '__clear__' ? setReportPick(new Set()) : toggleReportPick(id)),
                   onReportExport: () => setBrowser({ mode: 'report', format: 'pdf' }),
                   onRemove: async (id) => {
-                    const value = await api('api/output', { sessionId, action: 'remove', id })
-                    setSt(stateOf(value))
+                    try {
+                      const value = await api('api/output', { sessionId, action: 'remove', id })
+                      setSt(stateOf(value))
+                    } catch (error) {
+                      notify(error.message)
+                    }
                   },
                 })),
         // SPSS 的 Data Editor 与 Viewer 都把视图页签放在内容区下方，
         // 状态栏再压在页签下面：内容区 → 页签条 → 状态栏。
-        h('div', { className: 'ap-tabstrip' },
+        h('div', { className: 'ap-tabstrip', role: 'tablist' },
           ['data', 'variables', 'syntax', 'output'].map((key) => h('button', {
             key,
+            role: 'tab',
+            'aria-selected': view === key,
             className: `ap-view-tab ${view === key ? 'ap-active' : ''}`,
             onClick: () => setView(key),
           }, { data: '数据视图', variables: '变量视图', syntax: '语法', output: '输出' }[key]))),
@@ -10177,6 +10341,9 @@ let ITEM_CSV_PENDING = null
             : null,
           h('span', { className: 'ap-grow' }),
           h('span', { className: 'ap-status-right' },
+            busy
+              ? h('span', { className: 'ap-hint ap-busy', role: 'status' }, '处理中…')
+              : null,
             engineHint
               ? h('span', { title: engineHint }, st?.engine?.source === 'bundled' ? '引擎：内置' : (st?.engine?.source === 'system' ? '引擎：系统' : '引擎：缺失'))
               : null,
@@ -10298,6 +10465,7 @@ let ITEM_CSV_PENDING = null
             initial: dialog.initial ?? null,
             variables,
             rows,
+            busy,
             onClose: () => setDialog(null),
             // 粘贴 keeps the dialog's work without spending a run: the syntax
             // lands in the editor, the dialog closes, nothing executes.
@@ -10679,9 +10847,11 @@ let ITEM_CSV_PENDING = null
           : null,
         dialog?.kind === 'valueLabels'
           ? h(ValueLabelDialog, {
-            key: `valueLabels:${dialog.reopen ?? 0}`,
             variables,
             initial: dialog.variable,
+            pendingFile: dialog.file,
+            fileToken: dialog.reopen ?? 0,
+            setBrowser,
             onClose: () => setDialog(null),
             onAssign: async (name, labels, merge, allSameType) => {
               setDialog(null)
@@ -11039,6 +11209,7 @@ let ITEM_CSV_PENDING = null
             type: dialog.type,
             variables,
             rows,
+            busy,
             tables: (st?.items ?? []).filter((item) => item.kind === 'table'),
             onClose: () => setDialog(null),
             onChart: (chart) => runChart(chart),
@@ -11189,8 +11360,9 @@ let ITEM_CSV_PENDING = null
                 return
               }
               if (mode === 'labelFile') {
-                LABEL_FILE_PICKED = path
-                setDialog((prev) => (prev && prev.kind === 'valueLabels' ? { ...prev, reopen: Date.now() } : prev))
+                setDialog((prev) => (prev && prev.kind === 'valueLabels'
+                  ? { ...prev, file: path, reopen: (prev.reopen ?? 0) + 1 }
+                  : prev))
                 return
               }
               if (mode === 'export') {
@@ -11544,7 +11716,7 @@ let ITEM_CSV_PENDING = null
       try { localStorage.setItem(CHART_TARGET_KEY, value ?? '') } catch { /* quota */ }
     }
 
-    function ChartDialog({ type, variables, rows, tables = [], onChart, onClose }) {
+    function ChartDialog({ type, variables, rows, tables = [], onChart, onClose, busy = false }) {
       const spec = CHART_SPECS[type]
       if (!spec) return null
       const remembered = readChartTarget()
@@ -11570,7 +11742,7 @@ let ITEM_CSV_PENDING = null
         ],
         build: (values, flags, variables) => buildChartRequest(spec, values, flags, variables),
       }
-      return h(AnalysisDialog, { spec: withTarget, variables, rows, onClose, onRun: (built) => onChart(built.chart) })
+      return h(AnalysisDialog, { spec: withTarget, variables, rows, busy, onClose, onRun: (built) => onChart(built.chart) })
     }
 
     /**

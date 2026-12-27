@@ -428,6 +428,44 @@ console.log('ok  missing-value field shows and parses THRU ranges')
 
 console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip hidden, handoff closes its tab, label import, completion, outline summary')
 
+{
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  let stateCalls = 0
+  const state = {
+    id: 'session-poll', version: '0.57.0',
+    engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: null, items: [], mrSets: [], splitBy: [],
+    history: { undo: 0, redo: 0 }, locale: 'zh',
+    signal: { id: 'session-poll', items: 0 },
+  }
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  window.fetch = async (url) => {
+    const target = String(url)
+    if (target.includes('api/state')) {
+      stateCalls += 1
+      if (stateCalls > 1) throw new Error('refresh restarted')
+      return answer({ ok: true, state })
+    }
+    if (target.includes('api/heartbeat')) return answer({ ok: true, signal: state.signal })
+    if (target.includes('api/rows')) return answer({ ok: true, page: { rows: [], total: 0, offset: 0 } })
+    return answer({ ok: true, state })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(React.createElement(registered.tabs[0].component, { ...props, scope: { sessionId: 'session-poll', cwd: '/tmp' }, tab: null }))
+    await new Promise((resolve) => setTimeout(resolve, 120))
+  })
+  assert.equal(stateCalls, 1, 'the initial refresh runs once and does not restart on re-render')
+  await act(async () => { root.unmount() })
+  host.remove()
+  window.fetch = savedWindowFetch
+  globalThis.fetch = savedGlobalFetch
+}
+
 // Right-clicking a cell in the data sheet opens the cell menu; the cell's
 // variable name heads it, and a command that needs a variable is hidden when
 // the cell has none. This broke silently once (the menu was never mounted), so
@@ -2211,6 +2249,11 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
       const inner = scroller.querySelector('.ap-tbl-vbody').innerHTML
       assert.match(inner, /取值2[45]\d\d/, 'the window moved to the scrolled region')
       assert.equal(/<td>取值1<\/td>/.test(inner), false, 'the first row is no longer in the DOM')
+      assert.equal(
+        scroller.querySelectorAll('td.ap-num').length,
+        drawnRows * 2,
+        'the scrolled-in rows keep the numeric alignment class',
+      )
 
       // (c) 复制 CSV / 下载 CSV still see every row.
       let copied = null
@@ -4798,3 +4841,497 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   await act(async () => { workRoot.unmount() })
   console.log('ok  syntax templates, run history, bound report, the toolbar tip, the grid, the subtitle, the redraw, the export scale, the regression plots and the compute builder')
 }
+
+// UI batch: the two browser buttons, column-width reset, the multiple-response
+// panel close, filter dialog, variable search, modal accessibility, busy state,
+// loading state, notify stability and the windowed numeric alignment.
+{
+  const uiHost = window.document.createElement('div')
+  window.document.body.appendChild(uiHost)
+  const uiRoot = createRoot(uiHost)
+  const uiState = {
+    id: 'session-ui',
+    version: '0.57.0',
+    engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/ui.sav', name: 'ui.sav', caseCount: 2, dirty: false,
+      variables: [
+        { name: 'score', label: '成绩', type: 'numeric', measure: 'scale' },
+        { name: 'gender', label: '性别', type: 'numeric', measure: 'nominal' },
+      ],
+    },
+    locale: 'zh',
+    items: [{
+      kind: 'table', id: 'ui-item-1', runId: 1, title: '频率',
+      table: { caption: 'score', matrix: [['', 'N'], ['score', '2']] },
+      notes: [],
+    }, {
+      kind: 'image', id: 'ui-chart-1', runId: 1, title: 'score 的直方图',
+      artifactUrl: '/analytics/api/artifact?runId=1&name=chart.svg', alt: 'score 的直方图',
+    }],
+    importNotes: [],
+    mrSets: [{ name: '$q1', label: '', kind: 'mcgroup', variables: ['score', 'gender'] }],
+    splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    settings: { tableStyle: 'three-line', maxRows: 200000 },
+    tableStyle: 'three-line',
+    history: { undo: 0, redo: 0 },
+    signal: { id: 'session-ui', items: 2 },
+  }
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  let runCalls = 0
+  let deferRun = false
+  let finishRun = null
+  let closeFails = false
+  let labelFileReads = 0
+  const labelCalls = []
+  const writeCalls = []
+  window.fetch = async (url, options) => {
+    const target = String(url)
+    const body = options && options.body ? JSON.parse(String(options.body)) : null
+    if (target.includes('api/state')) return answer({ ok: true, state: uiState })
+    if (target.includes('api/heartbeat')) return answer({ ok: true, signal: uiState.signal })
+    if (target.includes('api/rows')) return answer({ ok: true, page: { rows: [[1, 2], [3, 4]], total: 2, offset: 0 } })
+    if (target.includes('api/dir')) return answer({ ok: true, path: '/tmp', entries: [], pick: null })
+    if (target.includes('api/readFile')) {
+      labelFileReads += 1
+      return answer({ ok: true, result: { text: '1,男\n2,女' } })
+    }
+    if (target.includes('api/valuelabels')) {
+      labelCalls.push(body)
+      return answer({ ok: true, state: uiState })
+    }
+    if (target.includes('api/writeText')) {
+      writeCalls.push(body)
+      return answer({ ok: true, result: { path: body.path, bytes: String(body.text).length } })
+    }
+    if (target.includes('api/run')) {
+      runCalls += 1
+      globalThis.__uiRunBody = body
+      if (deferRun) await new Promise((resolve) => { finishRun = resolve })
+      return answer({ ok: true, result: { runId: 7, items: [] }, state: uiState })
+    }
+    if (target.includes('api/update')) return answer({ ok: true, latest: '0.57.0', newer: false, url: '' })
+    if (target.includes('api/close')) {
+      if (closeFails) return answer({ ok: false, error: '关闭工作区失败' })
+      return answer({ ok: true, state: uiState })
+    }
+    return answer({ ok: true, state: uiState })
+  }
+  globalThis.fetch = window.fetch
+  const realSetInterval = window.setInterval
+  const realClearInterval = window.clearInterval
+  let intervalSets = 0
+  let intervalClears = 0
+  window.setInterval = (...args) => { intervalSets += 1; return realSetInterval(...args) }
+  window.clearInterval = (...args) => { intervalClears += 1; return realClearInterval(...args) }
+  window.localStorage.setItem('ap.colWidths', JSON.stringify({ score: 200 }))
+  await act(async () => {
+    uiRoot.render(React.createElement(registered.tabs[0].component, {
+      ...props, scope: { sessionId: 'session-ui', cwd: '/tmp' }, tab: null,
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  })
+  const modals = () => [...uiHost.querySelectorAll('.ap-modal')]
+  const openMenu = async (label) => {
+    const button = [...uiHost.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === label)
+    assert.ok(button, 'the ' + label + ' menu exists')
+    await act(async () => {
+      button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    })
+    return uiHost.querySelector('.ap-menu-pop')
+  }
+  const clickExact = async (root, text) => {
+    const target = [...root.querySelectorAll('button')].find((node) => node.textContent.trim() === text)
+    assert.ok(target, 'a button labelled ' + text + ' is there: ' + root.textContent.slice(0, 160))
+    await act(async () => {
+      target.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    return target
+  }
+  const typeInto = async (input, value) => {
+    const proto = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, value)
+    await act(async () => {
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+  }
+  const headerFor = (name) => [...uiHost.querySelectorAll('.ap-grid thead th')]
+    .find((node) => node.textContent.includes(name))
+
+  // P0 column widths: the saved width is applied, and 恢复默认 clears both the
+  // state and the localStorage key (it used to delete the key "null").
+  assert.equal(headerFor('score')?.style.width, '200px', 'the saved column width is applied')
+  let pop = await openMenu('视图')
+  await clickExact(pop, '列宽全部恢复默认')
+  assert.equal(headerFor('score')?.style.width, '96px', '恢复默认 gives the column its default width back')
+  assert.equal(window.localStorage.getItem('ap.colWidths'), null, 'and removes the saved widths')
+
+  // P0 multiple-response panel: 收起 hides it and the menu entry opens it again.
+  assert.ok(uiHost.querySelector('.ap-mr-panel'), 'the multiple-response panel starts open')
+  await clickExact(uiHost.querySelector('.ap-mr-panel'), '收起')
+  assert.ok(!uiHost.querySelector('.ap-mr-panel'), '收起 hides the multiple-response panel')
+  pop = await openMenu('转换')
+  await clickExact(pop, '多选题面板…')
+  assert.ok(uiHost.querySelector('.ap-mr-panel'), '转换 → 多选题面板… opens it again')
+
+  // P0 ValueLabelDialog: picking a label file keeps the chosen target and the
+  // merge/apply options, and the labels land on that target.
+  pop = await openMenu('数据')
+  await clickExact(pop, '批量导入值标签…')
+  let dialog = modals().at(-1)
+  assert.match(dialog.textContent, /批量导入值标签/)
+  const targetSelect = dialog.querySelector('select')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set.call(targetSelect, 'gender')
+    targetSelect.dispatchEvent(new window.Event('change', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  assert.equal(targetSelect.value, 'gender', 'the target variable can be changed before browsing')
+  const boxFor = (root, text) => [...root.querySelectorAll('input[type=checkbox]')]
+    .find((box) => box.parentElement?.textContent?.includes(text))
+  const mergeBox = boxFor(dialog, '保留原有标签')
+  const applyBox = boxFor(dialog, '同类型变量')
+  assert.ok(mergeBox && applyBox, 'the merge and apply-to-siblings boxes are there')
+  await act(async () => {
+    mergeBox.click()
+    applyBox.click()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  assert.equal(mergeBox.checked, true)
+  assert.equal(applyBox.checked, true)
+  await clickExact(dialog, '从文件读取…')
+  let shelf = modals().at(-1)
+  assert.equal(shelf.querySelector('.ap-modal-title').textContent.trim(), '选择值标签文件', 'the value-label file browser opens')
+  await typeInto(shelf.querySelector('input[type="text"]'), '/tmp/labels.csv')
+  await clickExact(shelf, '选择路径')
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)) })
+  dialog = modals().at(-1)
+  assert.equal(modals().length, 1, 'the value-label dialog stays mounted after the picker closes')
+  assert.equal(dialog.querySelector('select').value, 'gender', 'the target variable survives the file pick')
+  assert.equal(boxFor(dialog, '保留原有标签').checked, true, 'merge survives the file pick')
+  assert.equal(boxFor(dialog, '同类型变量').checked, true, 'apply-to-siblings survives the file pick')
+  assert.match(dialog.querySelector('textarea')?.value ?? '', /1,男\n2,女/, 'the picked file text is loaded into the dialog')
+  assert.equal(labelFileReads, 1, 'the picked file is read once')
+  await clickExact(dialog, '导入')
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)) })
+  assert.equal(labelCalls.length, 2, 'the labels go to the chosen variable and its same-type sibling')
+  assert.ok(labelCalls.some((call) => call.name === 'gender'), 'the original target keeps the labels')
+  assert.ok(labelCalls.some((call) => call.name === 'score'), 'the same-type sibling gets them too')
+  for (const call of labelCalls) {
+    assert.deepEqual(call.labels, { '1': '男', '2': '女' })
+    assert.equal(call.merge, true, 'merge survives the file pick')
+  }
+
+  // P0 OutputDoc: 导出 CSV… opens the item CSV browser and writes the table to
+  // the chosen path.
+  await clickExact(uiHost, '输出')
+  const exportCsvButton = [...uiHost.querySelectorAll('.ap-tool')].find((node) => node.textContent.trim() === '导出 CSV…')
+  assert.ok(exportCsvButton, 'a table offers 导出 CSV…')
+  await act(async () => {
+    exportCsvButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  shelf = modals().at(-1)
+  assert.equal(shelf.querySelector('.ap-modal-title').textContent.trim(), '导出表格到…', 'the CSV path browser opens')
+  await typeInto(shelf.querySelector('input[type="text"]'), '/tmp/table.csv')
+  await clickExact(shelf, '选择路径')
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)) })
+  assert.equal(writeCalls.length, 1, 'picking a path writes the CSV')
+  assert.equal(writeCalls[0].path, '/tmp/table.csv')
+  assert.match(writeCalls[0].text, /score,2/, 'the exported text is the table CSV')
+  assert.match(uiHost.querySelector('.ap-toast')?.textContent ?? '', /已导出/, 'the export is reported')
+
+  // P2 FILTER BY: the spec builds both set and clear syntax, and the menu dialog
+  // sends them through api/run.
+  const filterSpec = hooks.ANALYSIS_SPECS.filter
+  assert.ok(filterSpec && typeof filterSpec.build === 'function', 'the filter dialog spec is exported')
+  assert.equal(filterSpec.build({ variable: 'score' }).syntax, 'FILTER BY score.\nEXECUTE.')
+  assert.equal(filterSpec.build({}).syntax, 'FILTER OFF.\nEXECUTE.')
+  pop = await openMenu('数据')
+  await clickExact(pop, '筛选个案…')
+  dialog = modals().at(-1)
+  assert.match(dialog.textContent, /筛选个案/)
+  const scoreVar = [...dialog.querySelectorAll('.ap-dlg-var')].find((node) => node.textContent.trim().startsWith('score'))
+  assert.ok(scoreVar, 'the filter dialog lists the variables')
+  await act(async () => {
+    scoreVar.querySelector('input').dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  await clickExact(dialog, '确定')
+  assert.equal(globalThis.__uiRunBody?.syntax, 'FILTER BY score.\nEXECUTE.', '确定 runs FILTER BY')
+  pop = await openMenu('数据')
+  await clickExact(pop, '筛选个案…')
+  dialog = modals().at(-1)
+  await clickExact(dialog, '确定')
+  assert.equal(globalThis.__uiRunBody?.syntax, 'FILTER OFF.\nEXECUTE.', 'confirming with no variable clears the filter')
+
+  // P1 submenu: the parent toggles on click and exposes aria-expanded, without
+  // removing the CSS hover path.
+  pop = await openMenu('分析')
+  const subParent = [...pop.querySelectorAll('button')].find((node) => node.textContent.startsWith('描述统计'))
+  assert.ok(subParent, 'the analysis menu has the 描述统计 submenu')
+  assert.equal(subParent.getAttribute('aria-expanded'), 'false')
+  await act(async () => {
+    subParent.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  assert.equal(subParent.getAttribute('aria-expanded'), 'true', 'clicking the parent expands its submenu')
+  assert.ok(subParent.parentElement.classList.contains('ap-sub-open'), 'the parent carries the open class')
+  const descriptivesItem = [...subParent.parentElement.querySelectorAll('.ap-sub-pop button')]
+    .find((node) => node.textContent.trim() === '描述…')
+  assert.ok(descriptivesItem, 'the submenu entries remain reachable')
+  await act(async () => {
+    descriptivesItem.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  dialog = modals().at(-1)
+  assert.ok(dialog, 'clicking a submenu entry opens its dialog')
+
+  // P2 variable search: local filtering, empty result note, selection preserved.
+  const scoreLabel = [...dialog.querySelectorAll('.ap-dlg-var')].find((node) => node.textContent.trim().startsWith('score'))
+  await act(async () => {
+    scoreLabel.querySelector('input').dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const searchBox = dialog.querySelector('.ap-dlg-search')
+  assert.ok(searchBox, 'the variable list has a search box')
+  await typeInto(searchBox, 'gender')
+  assert.deepEqual([...dialog.querySelectorAll('.ap-dlg-var')].map((node) => node.textContent.trim().split(/\s+/)[0]), ['gender'], 'the search filters by name or label')
+  await typeInto(searchBox, 'zzz')
+  assert.equal(dialog.querySelectorAll('.ap-dlg-var').length, 0, 'no name matches leaves the list empty')
+  assert.match(dialog.textContent, /没有匹配的变量/, 'the empty search result says so')
+  assert.ok([...dialog.querySelectorAll('.ap-dlg-box')].some((box) => box.textContent.includes('score')), 'filtering does not deselect the chosen variable')
+  await clickExact(dialog, '重置')
+  assert.equal(dialog.querySelector('.ap-dlg-search')?.value, '', '重置 clears the variable search')
+  assert.deepEqual(
+    [...dialog.querySelectorAll('.ap-dlg-var')].map((node) => node.textContent.trim().split(/\s+/)[0]),
+    ['score', 'gender'],
+    '重置 brings back the full variable list',
+  )
+  await clickExact(dialog, '取消')
+
+  // P1 modal accessibility: aria-modal/labelledby, Esc close, focus restoration,
+  // Tab containment, and aria semantics on menus/tabs.
+  assert.equal(uiHost.querySelector('.ap-tabstrip')?.getAttribute('role'), 'tablist')
+  assert.equal(uiHost.querySelector('.ap-tabstrip [role="tab"][aria-selected="true"]')?.textContent, '输出')
+  assert.equal(uiHost.querySelector('.ap-menu-button')?.getAttribute('aria-haspopup'), 'menu')
+  const openButton = uiHost.querySelector('button[title="打开数据"]')
+  assert.ok(openButton, 'the toolbar has its open button')
+  openButton.focus()
+  await act(async () => {
+    openButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  dialog = modals().at(-1)
+  assert.ok(dialog, 'opening a file browser shows a modal')
+  assert.equal(dialog.getAttribute('role'), 'dialog')
+  assert.equal(dialog.getAttribute('aria-modal'), 'true', 'the modal is marked modal')
+  const labelledBy = dialog.getAttribute('aria-labelledby')
+  const titleNode = labelledBy ? window.document.getElementById(labelledBy) : null
+  assert.ok(titleNode && dialog.contains(titleNode), 'aria-labelledby points at the title inside the modal')
+  assert.ok(dialog.contains(window.document.activeElement), 'focus moves into the modal')
+  await act(async () => {
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  assert.equal(modals().length, 0, 'Escape closes the modal')
+  assert.ok(window.document.activeElement === openButton, 'closing returns focus to the trigger')
+
+  pop = await openMenu('帮助')
+  await clickExact(pop, '关于 PSPP 分析')
+  dialog = modals().at(-1)
+  const focusables = [...dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])')]
+  assert.ok(focusables.length > 1, 'the about dialog has focusable controls')
+  focusables[focusables.length - 1].focus()
+  await act(async () => {
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  assert.ok(window.document.activeElement === focusables[0], 'Tab wraps from the last control to the first')
+  await act(async () => {
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  assert.equal(modals().length, 0, 'Escape closes the about dialog')
+
+  // P1 busy indicator lives in the status bar, not the hideable toolbar; run
+  // and the dialog confirm guard against duplicate submissions.
+  pop = await openMenu('视图')
+  const toolbarToggle = [...pop.querySelectorAll('button')].find((node) => node.textContent.trim().endsWith('工具栏'))
+  await clickExact(pop, toolbarToggle.textContent.trim())
+  assert.ok(!uiHost.querySelector('.ap-toolbar'), 'the toolbar can be hidden')
+  deferRun = true
+  runCalls = 0
+  pop = await openMenu('数据')
+  await clickExact(pop, '关闭加权')
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)) })
+  assert.match(uiHost.querySelector('.ap-status .ap-busy')?.textContent ?? '', /处理中…/, 'busy is shown in the status bar with the toolbar hidden')
+  pop = await openMenu('帮助')
+  await clickExact(pop, '关于 PSPP 分析')
+  dialog = modals().at(-1)
+  assert.match(dialog?.textContent ?? '', /关于 PSPP 分析/, 'an unrelated menu still opens while a run is in flight')
+  await clickExact(dialog, '关闭')
+  pop = await openMenu('图形')
+  await clickExact(pop, '直方图…')
+  dialog = modals().at(-1)
+  const chartVar = [...dialog.querySelectorAll('.ap-dlg-var')].find((node) => node.textContent.trim().startsWith('score'))
+  assert.ok(chartVar, 'the chart dialog lists the variables')
+  await act(async () => {
+    chartVar.querySelector('input').dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  assert.equal(dialog.querySelector('.ap-modal-foot .ap-primary').disabled, true, 'the chart dialog confirm is disabled while busy')
+  await clickExact(dialog, '取消')
+  pop = await openMenu('数据')
+  await clickExact(pop, '关闭加权')
+  assert.equal(runCalls, 1, 'a second menu action while busy does not start another run')
+  finishRun()
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)) })
+  assert.ok(!uiHost.querySelector('.ap-busy'), 'the busy notice clears when the run finishes')
+  deferRun = false
+
+  runCalls = 0
+  deferRun = true
+  pop = await openMenu('分析')
+  const parent2 = [...pop.querySelectorAll('button')].find((node) => node.textContent.startsWith('描述统计'))
+  await act(async () => {
+    parent2.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  const desc2 = [...parent2.parentElement.querySelectorAll('.ap-sub-pop button')].find((node) => node.textContent.trim() === '描述…')
+  await act(async () => {
+    desc2.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  dialog = modals().at(-1)
+  const score2 = [...dialog.querySelectorAll('.ap-dlg-var')].find((node) => node.textContent.trim().startsWith('score'))
+  await act(async () => {
+    score2.querySelector('input').dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  const okButton = dialog.querySelector('.ap-modal-foot .ap-primary')
+  await act(async () => {
+    okButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    okButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  assert.equal(runCalls, 1, 'double-clicking 确定 sends one run, not two')
+  finishRun()
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)) })
+  deferRun = false
+
+  // P1 checkForUpdate reads st.version when the host omits current (it used to
+  // reference an undeclared state and throw).
+  pop = await openMenu('帮助')
+  await clickExact(pop, '检查更新…')
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)) })
+  assert.match(uiHost.querySelector('.ap-toast')?.textContent ?? '', /已是最新版本（0\.57\.0）/, 'the version comes from st when the host omits current')
+
+  // P1 closeSession failure reaches a toast instead of an unhandled rejection.
+  closeFails = true
+  pop = await openMenu('文件')
+  await clickExact(pop, '关闭数据集')
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)) })
+  assert.match(uiHost.querySelector('.ap-toast')?.textContent ?? '', /关闭工作区失败/, 'a failed close is reported')
+  closeFails = false
+
+  // P1 notify is memoized so re-renders do not tear down and rebuild the poll
+  // interval (the effect depends on notify).
+  assert.equal(intervalSets, 1, 'the poll timer is set once')
+  assert.equal(intervalClears, 0, 're-renders do not reset the poll timer')
+
+  await act(async () => { uiRoot.unmount() })
+  uiHost.remove()
+  window.setInterval = realSetInterval
+  window.clearInterval = realClearInterval
+  window.localStorage.removeItem('ap.colWidths')
+  console.log('ok  UI fixes: browser props, column widths, mr panel, filter dialog, search, modal a11y, busy, update, close, notify')
+}
+
+// P1 initial loading state: before the first state arrives the panel says it is
+// loading instead of claiming no dataset is open, and a failed read says so with
+// a retry that recovers.
+{
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  let pendingMode = true
+  let failMode = false
+  let pendingState = null
+  const emptyState = {
+    id: 'session-load',
+    version: '0.57.0',
+    engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: null,
+    items: [], importNotes: [], mrSets: [], splitBy: [],
+    history: { undo: 0, redo: 0 },
+    locale: 'zh', tableStyle: 'three-line',
+    signal: { id: 'session-load', items: 0 },
+  }
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  window.fetch = async (url) => {
+    const target = String(url)
+    if (target.includes('api/state')) {
+      if (pendingMode) return new Promise((resolve) => { pendingState = (value) => resolve(answer(value)) })
+      if (failMode) return answer({ ok: false, error: '读取状态失败' })
+      return answer({ ok: true, state: emptyState })
+    }
+    if (target.includes('api/heartbeat')) return answer({ ok: true, signal: emptyState.signal })
+    return answer({ ok: true, state: emptyState })
+  }
+  globalThis.fetch = window.fetch
+  await act(async () => {
+    root.render(React.createElement(registered.tabs[0].component, {
+      ...props, scope: { sessionId: 'session-load', cwd: '/tmp' }, tab: null,
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  })
+  assert.match(host.textContent, /正在加载数据…/, 'the first frame says it is loading')
+  assert.equal(host.textContent.includes('尚未打开数据集'), false, 'the first frame does not claim the dataset is empty')
+  pendingMode = false
+  failMode = true
+  await act(async () => {
+    pendingState({ ok: false, error: '读取状态失败' })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  })
+  assert.match(host.textContent, /加载失败/, 'a failed read is called out')
+  assert.match(host.textContent, /读取状态失败/, 'and names the reason')
+  assert.equal(host.textContent.includes('尚未打开数据集'), false, 'a failed read is not shown as an empty dataset')
+  failMode = false
+  const retry = [...host.querySelectorAll('button')].find((node) => node.textContent.trim() === '重试')
+  assert.ok(retry, 'the failed state offers 重试')
+  await act(async () => {
+    retry.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 80))
+  })
+  assert.match(host.textContent, /尚未打开数据集/, 'retrying loads the real empty state')
+  await act(async () => { root.unmount() })
+  host.remove()
+  console.log('ok  the initial loading state is distinct from an empty dataset and from a failed read')
+}
+
+// CSS and dictionary guards for the fixes jsdom cannot compute (color-mix,
+// media widths): the tokens exist, hard-coded light error colours are gone and
+// the narrow-panel min-widths are removed.
+assert.match(clientSource, /--ap-field:\s*var\(--ap-panel\)/)
+assert.match(clientSource, /--ap-border:\s*var\(--ap-line-2\)/)
+assert.match(clientSource, /\.ap-error\s*\{\s*color:var\(--ap-danger\)/)
+assert.match(clientSource, /\.ap-btn\s*\{/)
+assert.match(clientSource, /\.ap-textarea\s*\{/)
+assert.match(clientSource, /\.ap-settings-ok\s*\{\s*color:\s*var\(--ap-ok\)/)
+assert.doesNotMatch(clientSource, /#e0b4b4|#fdf3f3/, 'the settings problem box no longer hard-codes light colours')
+assert.doesNotMatch(clientSource, /min-width:\s*420px/, 'the finder no longer overflows a 380px sidebar')
+assert.doesNotMatch(clientSource, /min-width:\s*520px/, 'the sentence dialog no longer overflows a 380px sidebar')
+assert.match(clientSource, /notify\(tr\('已粘贴/, 'the paste notice goes through notify')
+assert.doesNotMatch(clientSource, /window\.setTimeout\(\(\) => setToast\(null\), 2500\)/, 'the paste branch no longer keeps its own toast timer')
+assert.doesNotMatch(clientSource, /FILTER BY OFF/, 'the UI never suggests FILTER BY OFF, which the host reads as a variable named OFF')
+
+const enStrings = JSON.parse(readFileSync(join(root, 'locale/en.json'), 'utf8')).strings
+for (const key of ['操作', '运行中…', '让 agent 跑', '查找过程（按菜单路径搜索）', '右键', '表标题', '控制图', '筛选个案', '搜索变量']) {
+  assert.equal(typeof enStrings[key], 'string', 'the english dictionary has: ' + key)
+}
+assert.equal(/[\u4e00-\u9fff]/.test(enStrings['最多画几类（0 = 全部，其余并成「其他」）']), false, 'the pareto option is fully english')
+console.log('ok  CSS tokens, narrow-panel widths, toast routing and missing english entries are guarded')

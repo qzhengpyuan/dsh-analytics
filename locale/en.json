@@ -2,7 +2,7 @@
   "meta": {
     "title": "Analytics",
     "description": "dsh-analytics: an SPSS-style statistics workbench backed by a bundled GNU PSPP engine — data view, variable view, syntax, output viewer, analysis dialogs, and agent-readable datasets.",
-    "count": 2062
+    "count": 2089
   },
   "strings": {
     " 个个案": " cases",
@@ -1462,7 +1462,7 @@
     "{0} 的帕累托图": "Pareto chart of {0}",
     "按类别计次、从多到少排序，折线是累计百分比；参考线默认 80%（质量问题里常说的「关键的少数」）。": "Counts per category, sorted from most to least, with the cumulative share as a line; the reference line sits at 80% by default (the vital few).",
     "参考线（累计百分比）": "Reference line (cumulative %)",
-    "最多画几类（0 = 全部，其余并成「其他」）": "Categories to draw (0 = all; the rest fold into 其他)",
+    "最多画几类（0 = 全部，其余并成「其他」）": "Categories to draw (0 = all; the rest fold into \"Other\")",
     "其他": "Other",
     "参考线 {0}%": "Reference {0}%",
     "参考线的百分比要在 0 到 100 之间（不含两端）": "The reference line has to be between 0 and 100 percent (exclusive)",
@@ -2066,6 +2066,33 @@
     "已导出 {0} 条运行历史": "Exported {0} run history entries",
     "导出全部": "Export all",
     "清空全部运行历史？": "Clear all run history?",
-    "清空历史": "Clear history"
+    "清空历史": "Clear history",
+    "APA 写法：{0} 行（p 与 r 不写前导 0，效应量能算才算）": "APA style: {0} lines (p and r without a leading 0; effect sizes only when computable)",
+    "操作": "Action",
+    "运行中…": "Running…",
+    "让 agent 跑": "Let the agent run it",
+    "查找过程（按菜单路径搜索）": "Find procedure (search by menu path)",
+    "方向键 / Tab / Enter": "Arrow keys / Tab / Enter",
+    "Shift 点击": "Shift+click",
+    "Ctrl 点击": "Ctrl+click",
+    "右键": "Right-click",
+    "表达式末尾还缺一个运算对象：运算符后面要跟变量、数字或函数调用": "The expression ends with a missing operand: an operator must be followed by a variable, a number, or a function call",
+    "表达式不能以运算符开头：先在前面写一个变量或数字": "The expression cannot start with an operator: write a variable or a number first",
+    "把所有个案按检验变量的中位数分成两半，再比较各组高出中位数的比例。分组多于两组时它检验的是「各组分布的中心是否相同」，比 Kruskal-Wallis 粗，但对极端值更稳。": "Splits all cases at the test variable median and compares the share above the median in each group. With more than two groups it tests whether the group centres differ, coarser than Kruskal-Wallis but more robust to extremes.",
+    "表标题": "Table title",
+    "放进报告（成册）": "Add to report (bound)",
+    "换成另一种图看同一组数据（旧图仍在输出里）": "View the same data as another chart (the old chart stays in the output)",
+    "P-P / Q-Q 图": "P-P / Q-Q plot",
+    "控制图": "Control chart",
+    "搜索变量…": "Search variables…",
+    "搜索变量": "Search variables",
+    "没有匹配的变量": "No matching variables",
+    "筛选个案": "Filter Cases",
+    "筛选个案…": "Filter Cases…",
+    "按一个变量临时筛掉取值为 0 或缺失的个案；数据本身不改动，留空并确定即取消筛选。": "Temporarily drops cases whose value is 0 or missing on one variable; the data itself is unchanged. Leave empty and confirm to remove the filter.",
+    "筛选变量（留空取消筛选）": "Filter variable (leave empty to clear)",
+    "正在加载数据…": "Loading data…",
+    "加载失败": "Failed to load",
+    "重试": "Retry"
   }
 }
