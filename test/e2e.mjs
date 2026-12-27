@@ -20,7 +20,8 @@
  *
  * Skipped (exit 0, one line saying why) when Playwright or its Chromium is not
  * installed: that is a 260 MB download and must not become a dependency of
- * `npm test`.
+ * `npm test`. `DSH_ANALYTICS_REQUIRE_E2E=1` turns a missing dependency into a
+ * failure instead.
  *
  *   node test/e2e.mjs        # 截图落在 $E2E_ARTIFACTS 或系统 tmpdir
  */
@@ -79,7 +80,12 @@ async function loadPlaywright() {
   return { module: null, reasons }
 }
 
+const requireE2E = process.env.DSH_ANALYTICS_REQUIRE_E2E === '1'
 const skip = (why) => {
+  if (requireE2E) {
+    console.error('FAIL 真浏览器端到端：' + why + '（DSH_ANALYTICS_REQUIRE_E2E=1 要求依赖齐备）')
+    process.exit(1)
+  }
   console.log('skip 真浏览器端到端：' + why)
   process.exit(0)
 }

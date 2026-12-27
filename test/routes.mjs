@@ -9,6 +9,7 @@ import { WorkspaceRegistry } from '../lib/workspace.js'
 import { resolveEngine } from '../lib/engine.js'
 import { createHandler, isPublicRequest } from '../lib/routes.js'
 import { SettingsStore } from '../lib/settings.js'
+import { zip } from './zip.mjs'
 
 const ownerPeer = { principal: { kind: 'owner' } }
 const admitOwner = () => ({ admit: () => ({ peer: ownerPeer }) })
@@ -2004,4 +2005,127 @@ console.log('closed ->', r.code, r.json().state.dataset)
   assert.equal(res.code, 0, 'the skipped request must not answer')
   assert.equal(ws.state().dataset.caseCount, 1, 'a disconnected queued write must not land')
   console.log('ok   a queued write from a disconnected client is skipped before it touches the dataset')
+}
+
+{
+  const exportSid = 'route-export'
+  const created = await call('POST', `${base}/api/new`, { sessionId: exportSid, variables: [
+    { name: 'age', type: 'numeric' },
+    { name: 'name', type: 'string' },
+  ] })
+  assert.equal(created.code, 200, created.text)
+  for (const values of [{ age: 21, name: '甲' }, { age: 34, name: '乙' }]) {
+    const added = await call('POST', `${base}/api/case`, { sessionId: exportSid, values })
+    assert.equal(added.code, 200, added.text)
+  }
+  const target = join(home, 'export.csv')
+  const exported = await call('POST', `${base}/api/export`, { sessionId: exportSid, path: target })
+  assert.equal(exported.code, 200, exported.text)
+  assert.match(exported.json().result.path, /export\.csv$/)
+  const lines = (await readFile(target, 'utf8')).trim().split(/\r?\n/)
+  assert.deepEqual(lines, ['21,甲', '34,乙'])
+  console.log('ok   api/export writes the dataset rows to disk')
+}
+
+{
+  const mrSid = 'route-mrset'
+  const created = await call('POST', `${base}/api/new`, { sessionId: mrSid, variables: [
+    { name: 'q1', type: 'numeric' },
+    { name: 'q2', type: 'numeric' },
+    { name: 'grp', type: 'numeric' },
+  ] })
+  assert.equal(created.code, 200, created.text)
+  for (const values of [{ q1: 1, q2: 1, grp: 1 }, { q1: 1, q2: 0, grp: 1 }, { q1: 0, q2: 1, grp: 2 }, { q1: 0, q2: 0, grp: 2 }]) {
+    const added = await call('POST', `${base}/api/case`, { sessionId: mrSid, values })
+    assert.equal(added.code, 200, added.text)
+  }
+  const defined = await call('POST', `${base}/api/mrset`, { sessionId: mrSid, action: 'define', set: { name: '$resp', label: '响应', kind: 'mcgroup', variables: ['q1', 'q2'] } })
+  assert.equal(defined.code, 200, defined.text)
+  assert.equal(defined.json().state.mrSets.length, 1)
+  assert.deepEqual(defined.json().state.mrSets[0].variables, ['q1', 'q2'])
+  const frequency = await call('POST', `${base}/api/mrset`, { sessionId: mrSid, action: 'frequency', name: '$resp' })
+  assert.equal(frequency.code, 200, frequency.text)
+  const freqBody = frequency.json()
+  assert.equal(freqBody.result.responses, 4)
+  assert.equal(freqBody.result.respondents, 3)
+  assert.deepEqual(freqBody.result.categories.map((entry) => entry.count), [2, 2])
+  assert.ok(freqBody.state.items.some((item) => item.mrSet === '$resp' && /响应/.test(item.title)))
+  assert.equal(freqBody.state.mrRead, '$resp')
+  const crosstab = await call('POST', `${base}/api/mrset`, { sessionId: mrSid, action: 'crosstab', name: '$resp', groupBy: 'grp' })
+  assert.equal(crosstab.code, 200, crosstab.text)
+  assert.deepEqual(crosstab.json().result.matrix, [['', '1', '2', '总计'], ['q1', '2', '0', '2'], ['q2', '1', '1', '2']])
+  const removed = await call('POST', `${base}/api/mrset`, { sessionId: mrSid, action: 'remove', name: '$resp' })
+  assert.equal(removed.code, 200, removed.text)
+  assert.deepEqual(removed.json().state.mrSets, [])
+  assert.equal(removed.json().state.mrRead, null)
+  console.log('ok   api/mrset defines, tabulates, crosstabs and removes a set')
+}
+
+{
+  const flipSid = 'route-flip'
+  const created = await call('POST', `${base}/api/new`, { sessionId: flipSid, variables: [
+    { name: 'name', type: 'string' },
+    { name: 'age', type: 'numeric' },
+  ] })
+  assert.equal(created.code, 200, created.text)
+  for (const values of [{ name: '甲', age: 21 }, { name: '乙', age: 34 }]) {
+    const added = await call('POST', `${base}/api/case`, { sessionId: flipSid, values })
+    assert.equal(added.code, 200, added.text)
+  }
+  const refused = await call('POST', `${base}/api/flip`, { sessionId: flipSid })
+  assert.equal(refused.code, 400, refused.text)
+  assert.match(refused.json().error, /转置会丢掉字符串变量/)
+  const afterRefusal = await call('GET', `${base}/api/state?sessionId=${flipSid}`)
+  assert.deepEqual(afterRefusal.json().state.dataset.variables.map((variable) => variable.name), ['name', 'age'])
+  const flipped = await call('POST', `${base}/api/flip`, { sessionId: flipSid, force: true })
+  assert.equal(flipped.code, 200, flipped.text)
+  assert.deepEqual(flipped.json().result, { variables: 3, cases: 2 })
+  const rows = await call('POST', `${base}/api/rows`, { sessionId: flipSid, offset: 0, limit: 10 })
+  assert.deepEqual(rows.json().page.columns, ['CASE_LBL', 'VAR000', 'VAR001'])
+  assert.deepEqual(rows.json().page.rows, [['name', null, null], ['age', 21, 34]])
+  console.log('ok   api/flip refuses string loss without force and transposes the matrix with force')
+}
+
+{
+  const sheetsSid = 'route-sheets'
+  const created = await call('POST', `${base}/api/new`, { sessionId: sheetsSid, variables: [{ name: 'x', type: 'numeric' }] })
+  assert.equal(created.code, 200, created.text)
+  const bookPath = join(home, 'sheets.xlsx')
+  await writeFile(bookPath, zip([
+    { name: 'xl/workbook.xml', text: '<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="数据" sheetId="1" r:id="rId1"/><sheet name="备注" sheetId="2" r:id="rId2"/></sheets></workbook>' },
+    { name: 'xl/_rels/workbook.xml.rels', text: '<?xml version="1.0"?><Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>' },
+    { name: 'xl/worksheets/sheet1.xml', text: '<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1"><v>21</v></c></row></sheetData></worksheet>' },
+    { name: 'xl/worksheets/sheet2.xml', text: '<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="A1" t="str"><v>备注</v></c></row></sheetData></worksheet>' },
+  ]))
+  const listed = await call('POST', `${base}/api/sheets`, { sessionId: sheetsSid, path: bookPath })
+  assert.equal(listed.code, 200, listed.text)
+  assert.match(listed.json().result.path, /sheets\.xlsx$/)
+  assert.deepEqual(listed.json().result.sheets, ['数据', '备注'])
+  console.log('ok   api/sheets lists every sheet of an xlsx workbook')
+}
+
+{
+  const clearSid = 'route-clear'
+  const created = await call('POST', `${base}/api/new`, { sessionId: clearSid, variables: [{ name: 'score', type: 'numeric' }] })
+  assert.equal(created.code, 200, created.text)
+  for (const values of [{ score: 70 }, { score: 85 }]) {
+    const added = await call('POST', `${base}/api/case`, { sessionId: clearSid, values })
+    assert.equal(added.code, 200, added.text)
+  }
+  const run = await call('POST', `${base}/api/run`, { sessionId: clearSid, syntax: 'FREQUENCIES /VARIABLES=score.' })
+  assert.equal(run.code, 200, run.text)
+  const before = await call('GET', `${base}/api/state?sessionId=${clearSid}`)
+  assert.ok(before.json().state.items.length > 0)
+  const cleared = await call('POST', `${base}/api/clear`, { sessionId: clearSid })
+  assert.equal(cleared.code, 200, cleared.text)
+  const outcome = cleared.json()
+  assert.equal(outcome.result.cleared, true)
+  assert.ok(outcome.result.removedRuns >= 1)
+  assert.equal(outcome.state.items.length, 0)
+  assert.deepEqual(outcome.state.dataset.variables.map((variable) => variable.name), ['score'])
+  assert.equal(outcome.state.dataset.caseCount, 2)
+  const rerun = await call('POST', `${base}/api/run`, { sessionId: clearSid, syntax: 'FREQUENCIES /VARIABLES=score.' })
+  assert.equal(rerun.code, 200, rerun.text)
+  assert.ok((rerun.json().result.items ?? []).some((item) => item.kind === 'table'))
+  console.log('ok   api/clear empties output and runs while keeping the dataset usable')
 }

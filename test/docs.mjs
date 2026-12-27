@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -17,7 +17,7 @@ const check = (name, body) => {
   }
 }
 
-const DOCS = ['README.md', 'docs/FEATURES.md', 'docs/SCOPE.md', 'docs/install.md']
+const DOCS = ['README.md', 'docs/FEATURES.md', 'docs/SCOPE.md', 'docs/install.md', 'docs/ui-spss.md']
 const read = (name) => readFileSync(join(root, name), 'utf8')
 
 // 文档反复出现的漂移是「版本戳过期」与「链接指到不存在的文件」两类：前者
@@ -60,6 +60,28 @@ check('PLAN keeps its five sections in order', () => {
   const text = read('docs/PLAN.md')
   const heads = [...text.matchAll(/^##\s+(\d)\./gm)].map((match) => Number(match[1]))
   assert.deepEqual(heads, [0, 1, 2, 3, 4, 5], `PLAN sections: ${heads.join(',')}`)
+})
+
+check('every test suite is registered in npm test and the CI workflow', () => {
+  const suites = readdirSync(join(root, 'test')).filter((name) => name.endsWith('.mjs'))
+  const expected = suites.filter((name) => name !== 'e2e.mjs' && name !== 'zip.mjs')
+  const pkg = JSON.parse(read('package.json'))
+  const packageTest = new Set([...String(pkg.scripts.test ?? '').matchAll(/\bnode\s+test\/([A-Za-z0-9._-]+\.mjs)\b/g)].map((match) => match[1]))
+  const workflowText = read('.github/workflows/test.yml').split('\n').filter((line) => !/^\s*#/.test(line)).join('\n')
+  const workflow = new Set([...workflowText.matchAll(/\bnode\s+test\/([A-Za-z0-9._-]+\.mjs)\b/g)].map((match) => match[1]))
+  const missingPackage = expected.filter((name) => !packageTest.has(name))
+  const missingWorkflow = expected.filter((name) => !workflow.has(name))
+  assert.deepEqual(missingPackage, [], `not in package.json scripts.test: ${missingPackage.join(', ')}`)
+  assert.deepEqual(missingWorkflow, [], `not in .github/workflows/test.yml: ${missingWorkflow.join(', ')}`)
+  assert.ok(packageTest.has('e2e.mjs') === false, 'e2e.mjs runs through npm run e2e, not scripts.test')
+  assert.ok(String(pkg.scripts.e2e ?? '').includes('test/e2e.mjs'), 'npm run e2e must invoke test/e2e.mjs')
+  assert.ok(workflow.has('e2e.mjs'), 'test/e2e.mjs must run in .github/workflows/test.yml')
+})
+
+check('the English dictionary count matches its strings', () => {
+  const dictionary = JSON.parse(read('locale/en.json'))
+  const count = Object.keys(dictionary.strings ?? {}).length
+  assert.equal(dictionary.meta?.count, count, `locale/en.json meta.count is ${dictionary.meta?.count}, strings has ${count}`)
 })
 
 check('SCOPE names the three things a reader asks first', () => {

@@ -5,6 +5,7 @@
 // check reads the PDF back. It needs a PSPP engine and poppler's pdftotext, so
 // it runs where both exist (the CI job installs poppler and downloads the
 // engine) and skips with a loud line anywhere else.
+// DSH_ANALYTICS_REQUIRE_PDFTOTEXT=1 turns a missing dependency into a failure.
 import { execFile } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -26,17 +27,25 @@ async function hasPdftotext() {
   }
 }
 
-if (!(await hasPdftotext())) {
-  console.log('skip pdf-notes: pdftotext is not installed (apt-get install poppler-utils)')
+const requirePdftotext = process.env.DSH_ANALYTICS_REQUIRE_PDFTOTEXT === '1'
+const skipMissing = (why) => {
+  if (requirePdftotext) {
+    console.error(`FAIL pdf-notes: ${why}（DSH_ANALYTICS_REQUIRE_PDFTOTEXT=1 要求依赖齐备）`)
+    process.exit(1)
+  }
+  console.log(`skip pdf-notes: ${why}`)
   process.exit(0)
+}
+
+if (!(await hasPdftotext())) {
+  skipMissing('pdftotext is not installed (apt-get install poppler-utils)')
 }
 
 let engine
 try {
   engine = resolveEngine()
 } catch (error) {
-  console.log(`skip pdf-notes: no PSPP engine (${error.message})`)
-  process.exit(0)
+  skipMissing(`no PSPP engine (${error.message})`)
 }
 
 const root = await mkdtemp(join(tmpdir(), 'ap-pdf-notes-'))
