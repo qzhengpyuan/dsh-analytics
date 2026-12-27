@@ -966,6 +966,8 @@ body[data-ds-dark-theme] .ap-root {
   border-radius:9px; background:var(--ap-button); color:var(--ap-text); height:16px; line-height:16px; }
 .ap-chip .ap-chip-x { cursor:pointer; opacity:.7; font-weight:700; }
 .ap-chip .ap-chip-x:hover { opacity:1; }
+.ap-save-error { flex:none; padding:3px 8px; border-top:1px solid var(--ap-danger); background:var(--ap-surface-2);
+  color:var(--ap-danger); font-size:11px; line-height:1.4; overflow-wrap:anywhere; }
 
 .ap-grid-wrap { flex:1; min-height:0; overflow:auto; background:var(--ap-panel); }
 .ap-grid { border-collapse:collapse; table-layout:fixed; font-family:inherit; font-size:inherit; }
@@ -2218,20 +2220,22 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       const [merge, setMerge] = useState(false)
       const [applyAll, setApplyAll] = useState(false)
       const [error, setError] = useState(null)
-      // Reading the file here keeps the dialog self-contained: the same parser
-      // then judges a pasted range and a .csv alike.
-      const readFile = async (path) => {
-        try {
-          const value = await api('api/readFile', { path })
-          setText(value.result?.text ?? '')
-          setFileName(path.slice(path.lastIndexOf('/') + 1))
-          setError(null)
-        } catch (problem) {
-          setError(problem.message)
-        }
-      }
       useEffect(() => {
-        if (pendingFile) readFile(pendingFile)
+        if (!pendingFile) return undefined
+        let cancelled = false
+        void (async () => {
+          try {
+            const value = await api('api/readFile', { path: pendingFile })
+            if (cancelled) return
+            setText(value.result?.text ?? '')
+            setFileName(pendingFile.slice(pendingFile.lastIndexOf('/') + 1))
+            setError(null)
+          } catch (problem) {
+            if (cancelled) return
+            setError(problem.message)
+          }
+        })()
+        return () => { cancelled = true }
       }, [pendingFile, fileToken])
       const parsed = useMemo(() => parseValueLabelLines(text), [text])
       const count = Object.keys(parsed.labels).length
@@ -2608,7 +2612,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
               h('option', { value: '' }, '（选一个时间变量）'),
               numeric.map((variable) => h('option', { key: variable.name, value: variable.name, translate: false }, variable.name)))),
           h('div', { className: 'ap-dlg-box' },
-            h('div', { className: 'ap-dlg-caption' }, '事件指示（必选：1 = 发生，0 = 删失）'),
+            h('div', { className: 'ap-dlg-caption' }, '事件指示（必选：0 = 删失，非 0 = 事件）'),
             h('select', { value: event ?? '', onChange: (e) => setEvent(e.target.value || null) },
               h('option', { value: '' }, '（选一个事件变量）'),
               numeric.map((variable) => h('option', { key: variable.name, value: variable.name, translate: false }, variable.name)))),
@@ -2703,7 +2707,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
               h('option', { value: '' }, '（选一个时间变量）'),
               numeric.map((variable) => h('option', { key: variable.name, value: variable.name, translate: false }, variable.name)))),
           h('div', { className: 'ap-dlg-box' },
-            h('div', { className: 'ap-dlg-caption' }, '事件（必选：1 = 事件，其他 = 删失）'),
+            h('div', { className: 'ap-dlg-caption' }, '事件（必选：0 = 删失，非 0 = 事件）'),
             h('select', { value: event ?? '', onChange: (event2) => setEvent(event2.target.value || null) },
               h('option', { value: '' }, '（选一个事件指示变量）'),
               numeric.map((variable) => h('option', { key: variable.name, value: variable.name, translate: false }, variable.name)))),
@@ -10308,6 +10312,13 @@ function normalizeChoices(list) {
                     }
                   },
                 })),
+        st?.lastSaveError
+          ? h('div', { className: 'ap-save-error', role: 'alert' },
+            tr('后台保存失败（{0}）：{1} — {2}',
+              st.lastSaveError.where === 'dataset' ? tr('数据集') : tr('输出'),
+              st.lastSaveError.file ?? '',
+              tr(String(st.lastSaveError.message ?? ''))))
+          : null,
         // SPSS 的 Data Editor 与 Viewer 都把视图页签放在内容区下方，
         // 状态栏再压在页签下面：内容区 → 页签条 → 状态栏。
         h('div', { className: 'ap-tabstrip', role: 'tablist' },
@@ -11475,10 +11486,10 @@ function normalizeChoices(list) {
     const CHART_SPECS = {
       km: {
         title: 'Kaplan–Meier 生存曲线',
-        hint: '选随访时间（数值）与事件指示（1 = 事件发生，0 = 删失）；可选分组变量，分组时一并做 log-rank 检验。PSPP 没有生存分析过程，曲线与检验都在插件里算。',
+        hint: '选随访时间（数值）与事件指示（0 = 删失，非 0 = 事件）；可选分组变量，分组时一并做 log-rank 检验。PSPP 没有生存分析过程，曲线与检验都在插件里算。',
         fields: [
           { key: 'time', kind: 'single', label: '生存时间（数值）', required: true },
-          { key: 'event', kind: 'single', label: '事件指示（1 = 事件发生，0 = 删失）', required: true },
+          { key: 'event', kind: 'single', label: '事件指示（0 = 删失，非 0 = 事件）', required: true },
           { key: 'group', kind: 'single', label: '分组变量（可选；分组时做 log-rank 检验）' },
         ],
         build: (v) => ({ chart: { kind: 'km', time: v.time, event: v.event, group: v.group || null } }),

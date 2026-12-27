@@ -444,7 +444,7 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
     const target = String(url)
     if (target.includes('api/state')) {
       stateCalls += 1
-      if (stateCalls > 1) throw new Error('refresh restarted')
+      if (stateCalls > 1) return new Promise(() => {})
       return answer({ ok: true, state })
     }
     if (target.includes('api/heartbeat')) return answer({ ok: true, signal: state.signal })
@@ -462,6 +462,52 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   assert.equal(stateCalls, 1, 'the initial refresh runs once and does not restart on re-render')
   await act(async () => { root.unmount() })
   host.remove()
+  window.fetch = savedWindowFetch
+  globalThis.fetch = savedGlobalFetch
+}
+
+{
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const renderWithSaveError = async (lastSaveError) => {
+    const state = {
+      id: 'session-save-error', version: '0.57.0',
+      engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+      dataset: null, items: [], mrSets: [], splitBy: [],
+      history: { undo: 0, redo: 0 }, locale: 'zh',
+      signal: { id: 'session-save-error', items: 0 },
+      lastSaveError,
+    }
+    window.fetch = async (url) => {
+      const target = String(url)
+      if (target.includes('api/heartbeat')) return answer({ ok: true, signal: state.signal })
+      if (target.includes('api/rows')) return answer({ ok: true, page: { rows: [], total: 0, offset: 0 } })
+      if (target.includes('api/update')) return answer({ ok: true, latest: '0.57.0', newer: false, url: '' })
+      return answer({ ok: true, state })
+    }
+    globalThis.fetch = window.fetch
+    const host = window.document.createElement('div')
+    window.document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, { ...props, scope: { sessionId: 'session-save-error', cwd: '/tmp' }, tab: null }))
+      await new Promise((resolve) => setTimeout(resolve, 120))
+    })
+    return { host, root }
+  }
+  const failed = await renderWithSaveError({ at: 1, where: 'outputs', file: '/tmp/sess/outputs.json', message: 'ENOSPC: no space left on device' })
+  const banner = failed.host.querySelector('.ap-save-error')
+  assert.ok(banner, 'a background save failure is shown on the panel')
+  assert.equal(banner.getAttribute('role'), 'alert', 'the save failure is announced')
+  assert.match(banner.textContent, /\/tmp\/sess\/outputs\.json/, 'the save failure names the path')
+  assert.match(banner.textContent, /ENOSPC: no space left on device/, 'the save failure gives the reason')
+  await act(async () => { failed.root.unmount() })
+  failed.host.remove()
+  const clean = await renderWithSaveError(null)
+  assert.ok(!clean.host.querySelector('.ap-save-error'), 'no save failure banner without an error')
+  await act(async () => { clean.root.unmount() })
+  clean.host.remove()
   window.fetch = savedWindowFetch
   globalThis.fetch = savedGlobalFetch
 }
@@ -2649,7 +2695,7 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   assert.ok(coxDialog, 'the Cox dialog opens from the menu')
   assert.match(coxDialog.textContent, /Cox 回归（比例风险）/, 'the dialog is titled like the procedure')
   assert.match(coxDialog.textContent, /生存时间（必选，数值）/, 'and asks for the survival time')
-  assert.match(coxDialog.textContent, /事件指示（必选：1 = 发生，0 = 删失）/, 'and for the event indicator')
+  assert.match(coxDialog.textContent, /事件指示（必选：0 = 删失，非 0 = 事件）/, 'and for the event indicator')
   assert.match(coxDialog.textContent, /分层（可留空）/, 'and offers a stratification box')
   assert.match(coxDialog.textContent, /（不分层）/, 'which defaults to no strata')
   assert.match(coxDialog.textContent, /分层让每一层有自己的基线风险/, 'and explains what stratifying buys you')
@@ -2759,7 +2805,7 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   const meansDialog = [...menuHost.querySelectorAll('.ap-modal')].at(-1)
   assert.ok(meansDialog, 'the means dialog opens from the menu')
   assert.match(meansDialog.textContent, /^生存时间的均值与中位数/, 'the dialog is titled like the SPSS table')
-  assert.match(meansDialog.textContent, /事件（必选：1 = 事件，其他 = 删失）/, 'it asks for the event indicator')
+  assert.match(meansDialog.textContent, /事件（必选：0 = 删失，非 0 = 事件）/, 'it asks for the event indicator')
   assert.match(meansDialog.textContent, /均值是限制均值/, 'and says the mean is restricted')
   assert.match(meansDialog.textContent, /Klein–Moeschberger/, 'and names the variance formula')
   assert.match(meansDialog.textContent, /曲线没降到 25%/, 'and explains the not-reached percentiles')
@@ -4883,6 +4929,7 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   let finishRun = null
   let closeFails = false
   let labelFileReads = 0
+  const labelReadDeferred = new Map()
   const labelCalls = []
   const writeCalls = []
   window.fetch = async (url, options) => {
@@ -4894,7 +4941,13 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
     if (target.includes('api/dir')) return answer({ ok: true, path: '/tmp', entries: [], pick: null })
     if (target.includes('api/readFile')) {
       labelFileReads += 1
-      return answer({ ok: true, result: { text: '1,男\n2,女' } })
+      const path = body?.path
+      if (path === '/tmp/slow.csv' || path === '/tmp/slowfail.csv') {
+        await new Promise((resolve) => { labelReadDeferred.set(path, resolve) })
+      }
+      if (path === '/tmp/slowfail.csv') throw new Error('读取失败')
+      const text = path === '/tmp/slow.csv' ? '1,慢' : path === '/tmp/fast.csv' ? '1,快' : '1,男\n2,女'
+      return answer({ ok: true, result: { text } })
     }
     if (target.includes('api/valuelabels')) {
       labelCalls.push(body)
@@ -5024,6 +5077,45 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
     assert.deepEqual(call.labels, { '1': '男', '2': '女' })
     assert.equal(call.merge, true, 'merge survives the file pick')
   }
+
+  pop = await openMenu('数据')
+  await clickExact(pop, '批量导入值标签…')
+  dialog = modals().at(-1)
+  await clickExact(dialog, '从文件读取…')
+  shelf = modals().at(-1)
+  await typeInto(shelf.querySelector('input[type="text"]'), '/tmp/slow.csv')
+  await clickExact(shelf, '选择路径')
+  dialog = modals().at(-1)
+  await clickExact(dialog, '从文件读取…')
+  shelf = modals().at(-1)
+  await typeInto(shelf.querySelector('input[type="text"]'), '/tmp/fast.csv')
+  await clickExact(shelf, '选择路径')
+  dialog = modals().at(-1)
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)) })
+  assert.match(dialog.querySelector('textarea')?.value ?? '', /1,快/, 'the newer file pick is shown first')
+  await act(async () => {
+    labelReadDeferred.get('/tmp/slow.csv')?.()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  })
+  assert.match(dialog.querySelector('textarea')?.value ?? '', /1,快/, 'the slower earlier read does not overwrite the newer pick')
+  await clickExact(dialog, '从文件读取…')
+  shelf = modals().at(-1)
+  await typeInto(shelf.querySelector('input[type="text"]'), '/tmp/slowfail.csv')
+  await clickExact(shelf, '选择路径')
+  dialog = modals().at(-1)
+  await clickExact(dialog, '从文件读取…')
+  shelf = modals().at(-1)
+  await typeInto(shelf.querySelector('input[type="text"]'), '/tmp/fast.csv')
+  await clickExact(shelf, '选择路径')
+  dialog = modals().at(-1)
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 60)) })
+  await act(async () => {
+    labelReadDeferred.get('/tmp/slowfail.csv')?.()
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  })
+  assert.match(dialog.querySelector('textarea')?.value ?? '', /1,快/, 'the newer text stays after the earlier read fails')
+  assert.ok(!dialog.querySelector('.ap-error'), 'the earlier failure does not replace the newer pick')
+  await clickExact(dialog, '取消')
 
   // P0 OutputDoc: 导出 CSV… opens the item CSV browser and writes the table to
   // the chosen path.

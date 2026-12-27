@@ -122,6 +122,99 @@ check('a specific template beats a generic one of the same shape', () => {
 // ones drift out of sync with the live text. Split a key at its placeholders and
 // require at least one piece to appear in the code that ships (not in tests, where
 // Chinese also shows up as expected values).
+// Comments are not shipped messages: an entry that only survives in a comment
+// is dead weight, so comments are stripped before the reference scan.
+function stripComments(text) {
+  let out = ''
+  let i = 0
+  const n = text.length
+  const word = /([A-Za-z_$][\w$]*)$/
+  const regexBefore = new Set(['return', 'typeof', 'case', 'in', 'of', 'instanceof', 'new', 'delete', 'void', 'throw', 'else', 'do', 'yield', 'await'])
+  const skipLine = () => { while (i < n && text[i] !== '\n') i += 1 }
+  const skipBlock = () => { i += 2; while (i < n && !(text[i] === '*' && text[i + 1] === '/')) i += 1; i += 2 }
+  const quoted = (quote) => {
+    out += quote
+    i += 1
+    while (i < n) {
+      const c = text[i]
+      out += c
+      i += 1
+      if (c === '\\') { if (i < n) { out += text[i]; i += 1 } continue }
+      if (c === quote) return
+    }
+  }
+  const looksLikeRegex = () => {
+    let at = out.length - 1
+    while (at >= 0 && /\s/.test(out[at])) at -= 1
+    if (at < 0) return true
+    if ('([{=,:;!&|?+-*%^~<>'.includes(out[at])) return true
+    const tail = word.exec(out.slice(0, at + 1))
+    return Boolean(tail && regexBefore.has(tail[1]))
+  }
+  const regex = () => {
+    out += '/'
+    i += 1
+    let inClass = false
+    while (i < n) {
+      const c = text[i]
+      out += c
+      i += 1
+      if (c === '\\') { if (i < n) { out += text[i]; i += 1 } continue }
+      if (c === '[') inClass = true
+      else if (c === ']') inClass = false
+      else if (c === '/' && !inClass) {
+        while (i < n && /[a-z]/i.test(text[i])) { out += text[i]; i += 1 }
+        return
+      } else if (c === '\n') return
+    }
+  }
+  const expression = (depth) => {
+    while (i < n) {
+      const c = text[i]
+      const d = text[i + 1]
+      if (c === '/' && d === '/') { skipLine(); continue }
+      if (c === '/' && d === '*') { skipBlock(); continue }
+      if (c === "'" || c === '"') { quoted(c); continue }
+      if (c === '`') { template(); continue }
+      if (c === '/' && looksLikeRegex()) { regex(); continue }
+      if (c === '{') depth += 1
+      if (c === '}') { out += c; i += 1; depth -= 1; if (depth === 0) return depth }
+      else { out += c; i += 1 }
+    }
+    return depth
+  }
+  const template = () => {
+    out += '`'
+    i += 1
+    while (i < n) {
+      const c = text[i]
+      if (c === '\\') { out += c; i += 1; if (i < n) { out += text[i]; i += 1 } continue }
+      if (c === '`') { out += c; i += 1; return }
+      if (c === '$' && text[i + 1] === '{') {
+        out += '${'
+        i += 2
+        expression(1)
+        continue
+      }
+      out += c
+      i += 1
+    }
+  }
+  while (i < n) {
+    const c = text[i]
+    const d = text[i + 1]
+    if (c === '/' && d === '/') { skipLine(); continue }
+    if (c === '/' && d === '*') { skipBlock(); continue }
+    if (c === "'" || c === '"') { quoted(c); continue }
+    if (c === '`') { template(); continue }
+    if (c === '/' && looksLikeRegex()) { regex(); continue }
+    if (c === '\\') { out += c; i += 1; if (i < n) { out += text[i]; i += 1 }; continue }
+    out += c
+    i += 1
+  }
+  return out
+}
+
 check('every dictionary entry is still referenced by shipped code', () => {
   const here = dirname(fileURLToPath(import.meta.url))
   const root = join(here, '..')
@@ -141,7 +234,7 @@ check('every dictionary entry is still referenced by shipped code', () => {
     .replace(/\\\\/g, '\\')
     .replace(/\s+/g, ' ')
     .trim()
-  const source = flat(files.map((name) => readFileSync(join(root, name), 'utf8')).join('\n'))
+  const source = flat(files.map((name) => stripComments(readFileSync(join(root, name), 'utf8'))).join('\n'))
   const strings = dictionaryFor('en')
   // A few entries never appear as a literal because the code assembles the sentence
   // around a value (`${head}：不可估（${reason}）`, `工具挂载（registerTools）：开`).
@@ -153,6 +246,7 @@ check('every dictionary entry is still referenced by shipped code', () => {
     '工具挂载（registerTools）：开',
     '{0} 的构成（环形）', // lib/charts.js 的 `${name} 的构成${donut ? '（环形）' : ''}`
     '{0}：不可估（{1}）', // lib/contrasts.js 的 `${head}：不可估（${reason}）`，套住上面那条
+    '泊松分布', // lib/workspace.js 的 `${built.label}分布`，built.label 取 '泊松'
   ])
   // Criterion: one piece found is enough. A stricter rule ("two pieces, or a piece
   // of six characters") was measured and rejected: it flags 21 entries that are
