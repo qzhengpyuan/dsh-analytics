@@ -1,8 +1,8 @@
-# dsh-analytics 功能说明
+# dsh-analytics-pspp 功能说明
 
 > 版本 1.2.3 · 引擎 GNU PSPP 2.1.3 · 更新记录见 [GitHub Releases](https://github.com/qzhengpyuan/dsh-analytics/releases)
 > 这是一个把 SPSS 风格的数据分析工作台装进 DeepSeek Harness（DSH）侧边栏的插件：
-> **界面自己画，统计计算全部交给内置的 PSPP 引擎**，同时把同一份数据暴露成 37 个 agent 工具，让模型能在对话里直接分析、转换、画图。这些工具不再是「装了插件就有」，而是挂在插件自带的「统计分析」Agent 预设里（见 §9）。
+> **界面自己画，统计计算全部交给内置的 PSPP 引擎**，同时把同一份数据暴露成 48 个 agent 工具，让模型能在对话里直接分析、转换、画图。这些工具不再是「装了插件就有」，而是挂在插件自带的「统计分析」Agent 预设里（见 §9）。
 
 ---
 
@@ -41,7 +41,7 @@
   字体跟随「设置 → 通用」：正文用 `--dsh-font-family-text` + `--dsh-content-font-size`（实测 13 px），语法编辑器用 `--dsh-font-family-code` + `--dsh-code-font-size`，表格行高 `max(22px, 1.7em)` 随字号伸缩，调大字号不会截字。
   面板根元素带 `data-dsh-plugin="analytics"` / `data-dsh-surface="panel"` / `data-dsh-part="panel"`，皮肤中心 L2 的语义属性契约可以直接命中它。
 - **左栏入口用哪份数据（0.50.1/0.50.2）**：左栏那行是 root scope 面板，继承不到会话，所以它开面板时先 `GET api/workspaces` —— 宿主按最后使用时间倒序列出已打开的数据集 —— 采用最近的那份，其余列进文档条可切换。没有数据时是空态。列的是**所有已打开的数据集**（不分会话），所以会话里刚打开的文件、上一小时看过的文件都在；被空闲回收（`dataset.evicted`）的数据集照样列出，例数从 `dataset.json` 的 `caseCount` 读。已知边界：宿主重启后、且没有任何请求碰过某份数据集时它不在列表里（工作区对象第一次被访问才重建），文件本身没丢。
-- **多数据集**：已经有数据时再打开或拖入一个文件，不会顶掉当前数据集。**能力边界**：右栏原生 surface 一种插件只保留一个标签页，所以在右栏是**面板内**再加一条文档标签条（`文件名`，一份数据一个，可关；**只有一个文档时这条标签条也显示**，和 SPSS 的 Data Editor 一样）；**底部工作台**的标签页是真标签页，每份数据一个「统计分析」标签。两种情况每个文档在 host 侧都有独立工作区（`<sessionId>~<n>`），各有数据集、输出与撤销栈；关掉文档会释放对应工作区。对话里的 13 个 `pspp_*` 工具跟随**当前焦点文档**（`POST api/active` 把焦点同步给 host，`WorkspaceRegistry.resolveForTools` 按它派发）。
+- **多数据集**：已经有数据时再打开或拖入一个文件，不会顶掉当前数据集。**能力边界**：右栏原生 surface 一种插件只保留一个标签页，所以在右栏是**面板内**再加一条文档标签条（`文件名`，一份数据一个，可关；**只有一个文档时这条标签条也显示**，和 SPSS 的 Data Editor 一样）；**底部工作台**的标签页是真标签页，每份数据一个「统计分析」标签。两种情况每个文档在 host 侧都有独立工作区（`<sessionId>~<n>`），各有数据集、输出与撤销栈；关掉文档会释放对应工作区。对话里的 48 个 `pspp_*` 工具跟随**当前焦点文档**（`POST api/active` 把焦点同步给 host，`WorkspaceRegistry.resolveForTools` 按它派发）。
 - **数据视图**：表格，虚拟滚动；双击单元格进入编辑（**编辑框里就是格子里看到的文字**：开着「显示：标签」时看到「男」就编辑「男」，写回时自动换回对应数值）；工具条按钮在「值标签 ↔ 原始数值」之间切换（单元格 tooltip 显示另一侧），选择记在 localStorage 里；**拖动列标题右边界可改列宽**（表头最后 8 px 都是热区，40–600 px，双击该热区恢复默认 96 px），表头与表体同步。
 - **变量视图的「列」**：新增一列显示/编辑数据视图的显示宽度（像素），与拖动表头等价；数值存在 localStorage。
 - **行高**：不做菜单（SPSS 数据视图行高也固定），按字号自适应 `max(22px, 1.7em)`。
@@ -94,16 +94,16 @@
 - **所有**读写都过 `Workspace.resolvePath()`：打开、保存、另存为、导出 CSV/Office/图表/文档/语法、合并、格式转换、工作表列表，以及工具侧的 `pspp_save`、`pspp_export*`。路由里三个直接吃路径的入口（`api/dir`、`api/readFile`、`api/saveSyntax`）也接同一个检查。
 - 解析顺序：先展开 `~`、按会话目录解析相对路径，再对**存在的部分**做 `realpath`（写到尚不存在的文件时，取最近的已存在祖先），所以指向 `~/.ssh` 的符号链接同样被拦。
 - **硬拒**：`~/.dsh`、`~/.ssh`、`~/.gnupg` 及子路径，即使它们落在允许的根里；也不允许把这三个目录加进 `allowedDirs`。
-- 越界的错误是可操作的中文句子：`<路径> 不在允许的目录里：<绝对路径> / 现在允许：… / 要放开就把它的上级目录加到「设置 → 统计分析 → 允许的目录」，比如 <上级目录>`。
+- 越界的错误是可操作的中文句子：`<路径> 不在允许的目录里：<绝对路径> / 现在允许：… / 要放开就把它的上级目录加到「设置 → 选项… → 允许的目录」，比如 <上级目录>`。
 
-- `registerTools` **只展示不可改**：它决定 23 个 `pspp_*` 工具是否进每个会话，属部署决定，仍在 `cordis.patch.yml`。设置页把那一条连值一起列出来，并在旁边写明「改它要改 patch 并停→启插件」——省得有人在这一页里找不到它。
+- `registerTools` **只展示不可改**：它决定 48 个 `pspp_*` 工具是否进每个会话，属部署决定，仍在 `cordis.patch.yml`。设置页把那一条连值一起列出来，并在旁边写明「改它要改 patch 并停→启插件」——省得有人在这一页里找不到它。
 - 手改坏一个字段（比如 `maxRows: "abc"`）不会让设置页打不开：那一项回默认，页面顶部列出「下面这些值没被采用」并给出原因（`settings.json` 整个坏掉也一样）。
 - 写入是原子的（先写 `.tmp` 再 rename），`settings.json` 不会出现写一半的状态。
 - 设置文件每秒最多重读一次，所以手改文件后刷新面板就能看到，不需要重启。
 
-### 2.1.8 界面语言（0.32.x）
+### 2.1.2 界面语言（0.32.x）
 
-设置 → 统计分析 → **界面语言**（中文 / English，默认中文）。改完立即生效，不用重开面板（保存时面板当场换，不等 3 秒心跳；0.32.2 起）。
+设置 → 选项… → **界面语言**（中文 / English，默认中文）。改完立即生效，不用重开面板（保存时面板当场换，不等 3 秒心跳；0.32.2 起）。
 
 - 翻译发生在元素工厂：`h()` 会翻译字符串子元素与 `title`/`placeholder`/`aria-label`/`alt`，所以界面文案整体换语言，调用点没有各自的 `t()`。
 - 英文界面覆盖的是**外壳**：菜单、对话框、表头、按钮、错误横幅、导出的标题与注文前缀。**不翻**：
@@ -113,13 +113,13 @@
 - 覆盖边界（0.101.0 收口）：**插件自己拼出来的表**（对数线性、对应分析、多重对应分析、多维标度、Cox 分层摘要、竞争风险、曲线估计……）在英文界面下也不再留中文 —— 插件建表时打 `plugin: true`，面板与 Word/Excel/HTML 导出只翻**标题与表头行**，正文（变量名、类别值、数据值）与**表注正文**按设计不翻；引擎自印的表本来就是英文，不带这个旗标。
 - 已知缺口（**有意保留，0.101.0 之后**）：少数**拼出来的**标题里还夹着插件自己的中文标签，因为翻译只对 capture 递归白名单内的模板生效（`RECURSIVE_TEMPLATES`），而这些标题的 capture 是 `组间平均连接`、`移动平均`、`正态分布` 之类的标签而非用户数据：例如 `凝聚状态表（组间平均连接，欧氏距离，2 个变量，80 个个案）`、`y 的时间序列（移动平均）`、`分布计算器：正态分布`。要收口得给每类标题换成带 `{0}` 的结构化字段，或给 capture 开一份「插件自有标签」白名单再递归 —— 前者改输出形状、后者要小心别把用户数据一起翻（0.56.2 的教训），单独一批再做。
 - 已知缺口（**有意保留，0.116.0 补充**）：`数据体检`与`方法建议`两张**按数据生成**的表里，表头已有词条（`最小/最大` 是 0.115.0 补的，`顺序/建议用的过程/为什么/怎么做` 原本就有），「复制表格」也复制译过的表头，但**建议正文与注文整句仍是中文** —— 它们由变量名与数字拼出来，和表注正文同一类，不整句翻译。
-- 已知缺口（**有意保留**）：宿主侧还用 `${}` 拼了 **93** 条中文报错文案（`lib/workspace.js` 33、`lib/tables.js` 11、`lib/tools.js` 8、`lib/dataset.js` 与 `lib/dta.js` 与 `lib/mrsets.js` 与 `lib/settings.js` 各 6 等）。这些句子在英文界面里显示为中文；要全部覆盖需要 93 条模板词条，收益（英文用户读报错）与体量不成比例，暂不做，每次要补就按同一模式加模板键。计数用 `node -e` 脚本可复核：扫 `new Error(\`…\`)` 里同时含汉字与 `${` 的字面量。带插值的文案走 `{0}` 模板（`tr('来源：{0} · {1} 例', …)`），匹配时按**去掉占位符后的字面长度**降序，通用模板不会吃掉更具体的那条（0.54.54）。不再做「把短键挨个塞进长句」的替换——那会把长句切碎成半汉半英（0.54.27）。
+- 已知缺口（**有意保留**）：宿主侧还用 `${}` 拼了一批中文报错文案（分布在 `lib/workspace.js`、`lib/tables.js`、`lib/tools.js`、`lib/dataset.js`、`lib/dta.js`、`lib/mrsets.js`、`lib/settings.js` 等）。这些句子在英文界面里显示为中文；要全部覆盖需要对每一类模板补词条，收益（英文用户读报错）与体量不成比例，暂不做，每次要补就按同一模式加模板键。计数口径：扫 `lib/*.js` 的 `new Error(\`…\`)` 里同时含汉字与 `${` 的字面量（2026-12-28 扫描为 289 条，随代码变动）。带插值的文案走 `{0}` 模板（`tr('来源：{0} · {1} 例', …)`），匹配时按**去掉占位符后的字面长度**降序，通用模板不会吃掉更具体的那条（0.54.54）。不再做「把短键挨个塞进长句」的替换——那会把长句切碎成半汉半英（0.54.27）。
 - 宿主返回的错误、宿主校验文案（`lib/routes.js` 的 `sendJson` 在英文模式下翻译 `error`）、`GET api/locale?lang=en` 都走同一份词典。
 - 面板表注的前缀（`Note: `）与 Word/Excel/HTML 导出外壳（表注前缀、来源戳、`Run #N`、`Data fingerprint`、工作表名、兜底标题）都跟语言走；**表注正文**与长段错误解释仍是中文（它们由具体数字与变量名拼出来，整句翻译会失真）。
 - 不翻：工具描述（始终英文）、PSPP 表头与统计量名、变量名与数据值（网格单元格、表头里的变量名、变量选择/值标签 chip 都标了 `translate: false`）。
 - `test/i18n.mjs` 与 `test/client.mjs` 钉住「插值文案能翻成模板、路径与数据值不能翻、英文面板里不剩汉字（表注正文除外）」。
 
-### 2.1.7 撤销栈的内存预算（0.31.5）
+### 2.1.3 撤销栈的内存预算（0.31.5）
 
 撤销栈以前只限步数（30 步）：30 份大数据的快照就能到 GB 级，进程被拖死时用户正在里面干活。现在再加一道总格数预算：
 
@@ -127,7 +127,7 @@
 - 超预算时丢**最早的**一步，保留最近的编辑；单格编辑只算 1 格，不会被大快照挤掉。
 - 丢步会在面板弹一句提示，`state.history.dropped` 记录累计丢弃步数（工具侧也能读到）。
 
-### 2.1.6 改设置后开着的面板立刻跟（0.31.4）
+### 2.1.4 改设置后开着的面板立刻跟（0.31.4）
 
 设置页改「表格样式 / 数据视图最多载入个案数 / 导出上限」之后，不需要关掉重开面板：轮询心跳的签名里带着这三项（`signature().view`），值一变面板就重读一次 state。以前这三项只在新建工作区时读到，改完看不到变化。
 
@@ -138,7 +138,7 @@
 - 状态栏个案数带 `+`（如 `200000+ 个个案`），旁边一个「截断显示 N 例」标签，悬停给出上限、改法与「分析仍在完整数据上跑」。
 - 打开文件发生截断时弹一句 toast（与「导入说明」并列为两条，不互相盖掉）。
 
-### 2.1.4 多份数据并排（0.31.1）
+### 2.1.6 多份数据并排（0.31.1）
 
 SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多份数据集，各走各的工作区」：
 
@@ -147,7 +147,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 - **标签页带文件名**：文件资源页签的标题取地址里的文件名（`definition.title(address)`），打开后标题槽位优先显示 `params.title`（导入向导或拖入时给的名字）；左侧全局面板与主工作台保持「统计分析」。四个全叫统计分析/PSPP 的标签页，是改错数据最省事的方式。
 - 关掉某个标签页只关它自己的数据集（`api/close`），别的页不受影响。
 
-### 2.1.2 导出的体积上限（0.31.0）
+### 2.1.7 导出的体积上限（0.31.0）
 
 频率表这类「一个取值一行」的表，3000 个取值就是 3000 行。整张塞进 Word 会得到几 MB 的文件：打得开、读不了，发邮件还要被拒。
 
@@ -156,7 +156,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 - 实测（3001 行的频率表，含 PSPP 自己的 Total 行）：默认上限下 docx 4.04 MB、xlsx 790 KB；上限调到 500 后 docx 1.02 MB、xlsx 202 KB，正文里都是 500 行数据 + 表头、无尾部泄漏。
 - 面板屏幕内的截断是另一件事（`PREVIEW_ROWS = 200`，「显示全部」可展开），它只影响屏上渲染，复制 CSV 与导出一律按上限走。展开后若容器能量到高度，表格改用**虚拟窗口**渲染：上下各一条 spacer 行撑住真实总高，DOM 里只保留一屏加 overscan（约 40 行），滚动时窗口平移；量到 0 高度（隐藏面板、无布局环境）则退回整表，绝不画 0 行。
 
-### 2.1.3 面板与宿主的数据契约（0.31.0）
+### 2.1.8 面板与宿主的数据契约（0.31.0）
 
 面板读状态只认一种形状曾是隐患：宿主回 `{ ok: true, state: {…} }`，面板各处直接取 `value.state`；任何给裸状态对象的调用方（自建测试台、换了 envelope 的宿主）都会拿到 `undefined`，面板于是永远显示「尚未打开数据集」，而请求是 200。
 
@@ -168,7 +168,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 | --- | --- |
 | 新建数据 | 建空数据集 |
 | 打开数据… | 路径浏览对话框（可输入完整路径直达，会列出父目录），支持 `.sav .por .sys .csv .txt .tsv .xlsx .ods .dta` |
-| 导入向导… | 先预览再导入（0.58.0）：选文件后显示编码、分隔符、跳过行数、每列变量名与类型、前 20 行，改任何一项都重新读取；确认后才建数据集。详见 §3.0 |
+| 导入向导… | 先预览再导入（0.58.0）：选文件后显示编码、分隔符、跳过行数、每列变量名与类型、前 20 行，改任何一项都重新读取；确认后才建数据集。详见 §3.1 |
 | 保存数据 | 覆盖当前来源文件 |
 | 另存为… | 选路径保存为 `.sav` |
 | 转换数据格式（pspp-convert）… | 用引擎自带的 `pspp-convert` 转换当前数据集，目标格式由扩展名决定（`.sav .por .csv .dta`），不经过语法解析 |
@@ -210,7 +210,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 
 ---
 
-## 3.1 编辑
+## 3.2 编辑
 
 | 菜单项 | 说明 |
 | --- | --- |
@@ -228,7 +228,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 
 ---
 
-## 3.2 工作区与多开（能力边界）
+## 3.3 工作区与多开（能力边界）
 
 - 每个标签页一个独立工作区：`~/.dsh/analytics/<sessionId>/`，正在编辑的数据是 `work.sav`，配套的 `dataset.json` 记住它属于哪个磁盘文件（`sourcePath`）以及是不是拖入的副本（`temporary`）。
 - dsh web 重启后，面板会**接着显示原来的数据**（从 `work.sav` 恢复并读回 `dataset.json`），不会把标签页里记录的路径重新打开一遍——对拖入的文件，那条路径只是工作区里的副本。
@@ -239,7 +239,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 - **缓存目录**：`~/.dsh/analytics/<sessionId>/`（每份数据一份 `work.sav`、输出 `runs/`、拖入副本 `uploads/`）。**目前不会自动清理**：删除 DSH 会话不会删除这里，需要手动删目录。
 - 关闭一个文件资源页签会调用 `api/close` 释放它自己的 `file-<hash>` 工作区；页面类型的「统计分析」页签关闭时不释放主工作区。
 
-## 3.3 视图（显示开关，0.33.0）
+## 3.4 视图（显示开关，0.33.0）
 
 | 菜单项 | 说明 |
 | --- | --- |
@@ -346,7 +346,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 - **不出表的情形**（只说明原因，不给一个口径说不清的数）：评分者 < 2 或个案 < 3；语法里带 `COMPUTE`/`WEIGHT`/`SELECT IF` 这类会改数据的命令；引擎的有效 N 与自算 n 不一致（缺失值会 listwise 掉，两边必须对上）。
 - 表注写清「`ICC(3,*)` 只看一致性、不惩罚评分者系统偏移，这种情况要报 `ICC(2,*)`」「平均测量必然更高，别与单次测量直接比」。
 
-### 6.4 非参数检验（9 个）
+### 6.4 非参数检验（10 个）
 
 | 对话框 | 语法 |
 | --- | --- |
@@ -361,7 +361,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 | K 个独立样本（Jonckheere-Terpstra，有序备择） | `NPAR TESTS /JONCKHEERE-TERPSTRA=v BY g(1 3).`（组顺序有意义时用；实测 score 按 group：J-T=698.00、Z=.51、p=.613） |
 | K 个相关样本（Friedman） | `NPAR TESTS /FRIEDMAN=a b c.` |
 
-### 6.6 多选题（MRSETS）
+### 6.5 多选题（MRSETS）
 
 SPSS 的「多选题」在这里是**插件自己算的**：PSPP 2.1.3 能把 `MRSETS` 写进字典，却没有任何命令能用这些集合（`FREQUENCIES /VARIABLES=$q1` 报 `$q1不是有效的变量名`，连 `DISPLAY MRSETS` 都没有）。
 
@@ -372,7 +372,7 @@ SPSS 的「多选题」在这里是**插件自己算的**：PSPP 2.1.3 能把 `M
 - 保存数据时定义会重放成 `MRSETS /MCGROUP NAME=$q1 LABEL='…' VARIABLES=a b c.` 写进 `.sav`，SPSS 打开能认出这些集合（PSPP 只认不带斜杠的 `VARIABLES`/`VALUE`，不吃 `/COUNTEDVALUES`）。
 - **写回 `.sav` 的限制**：PSPP 2.1.3 每个 `MRSETS` 只收一个 `/VALUE`（写成列表报 `Syntax error expecting NAME, VARIABLES, LABEL, LABELSOURCE, VALUE, or CATEGORYLABELS`），而同名再定义会覆盖前一条，所以多分类集合写进 `.sav` 时只记下**第一个计数值**，标签里会注明实际计了哪些值（例如「得分组 （值 58/59/60/…，PSPP 只记 58）」）。面板里的频数与交叉表不受影响，它们直接读数据行。
 
-## 6.5 表 → 自定义表（CTABLES）
+## 6.6 表 → 自定义表（CTABLES）
 
 字段：行（数值变量）、列（分类变量）、标题（可空，空则「行 按 列 统计」）、CI 水平（默认 95）。
 
@@ -390,7 +390,7 @@ CTABLES /TABLE=score [COUNT, MEAN] BY group
 
 ---
 
-## 7. 图形（6 种，条形图 3 种形态）
+## 7. 图形（`lib/charts.js` 11 种图表模型，条形图 3 种形态）
 
 | 对话框 | 字段 | 出图方式 |
 | --- | --- | --- |
@@ -446,7 +446,7 @@ SVG 尺寸 560×360，字体 Noto Sans CJK SC，中文标签正常。图表文�
 
 「文件 → 导出报告（成册，勾选的表）…」把输出树里**勾选**的表与图按勾选顺序装订成一份文档；对话框提供标题与副标题，并显示当前勾选数。格式由文件名后缀决定：`.docx`（Word）或 `.html`（浏览器打开、可直接打印成 PDF）。
 
-- 结构：封面（标题、副标题、生成时间、`GNU PSPP 2.1.3 · dsh-analytics <版本>`）→ 分页 → 目录（表 N 与图 N 各自编号）→ 每节（编号 + 标题 + 表/图 + 注文 + 来源戳，节间分页）→ 分页 → 数据来源（文件名、例数、变量数、打开时间）。
+- 结构：封面（标题、副标题、生成时间、`GNU PSPP 2.1.3 · dsh-analytics-pspp <版本>`）→ 分页 → 目录（表 N 与图 N 各自编号）→ 每节（编号 + 标题 + 表/图 + 注文 + 来源戳，节间分页）→ 分页 → 数据来源（文件名、例数、变量数、打开时间）。
 - 勾选顺序就是装订顺序；**每张图自成一节**（成册不按 runId 把图配给表 —— 那个配对是猜的，`DESCRIPTIVES a.` 之后再 `DESCRIPTIVES b.` 画图会挂错表）。
 - 只装订**已存在**的输出，不重算：`exportReportBook(inputPath, ids, options)` 按 id 取表，id 失效时提示「刷新面板后重新勾选」，空选择直接报错；顺序即勾选顺序。
 - HTML 自包含：内联 CSS、图表以 `data:` 内联，没有脚本、不加载外部资源；表格样式跟随设置里的 `tableStyle`（三线表 / 网格 / 简洁）。
@@ -462,7 +462,7 @@ SVG 尺寸 560×360，字体 Noto Sans CJK SC，中文标签正常。图表文�
 
 ## 9. 对话里怎么用（48 个 agent 工具，由「统计分析」预设挂载）
 
-**作用域**：工具注册在预设半 `dsh-analytics/tools` 里，插件自带的 bundle patch 声明了 Agent 预设 `preset-analytics`（显示名「统计分析」，`plugins` = 一段 persona + 这个工具插件）。只有选中该预设的会话才看得到 48 个工具；用别的预设的会话一条也看不到。宿主半 `index.js` 用 `ctx.provide('analytics', {registry, engine, config, version})` 把工作区注册成服务，预设半 `ctx.get('analytics')` 取同一个 registry —— 两半如果各建一个 registry，面板和对话就会各看一份长得一样的数据。缺宿主半时预设半直接抛「dsh-analytics 的工具需要宿主半（dsh-analytics）先加载」，而不是静默注册 0 个工具。
+**作用域**：工具注册在预设半 `dsh-analytics-pspp/tools` 里，插件自带的 bundle patch 声明了 Agent 预设 `preset-analytics`（显示名「统计分析」，`plugins` = 一段 persona + 这个工具插件）。只有选中该预设的会话才看得到 48 个工具；用别的预设的会话一条也看不到。宿主半 `index.js` 用 `ctx.provide('analytics', {registry, engine, config, version})` 把工作区注册成服务，预设半 `ctx.get('analytics')` 取同一个 registry —— 两半如果各建一个 registry，面板和对话就会各看一份长得一样的数据。缺宿主半时预设半直接抛「dsh-analytics-pspp 的工具需要宿主半（dsh-analytics-pspp）先加载」，而不是静默注册 0 个工具。
 
 **面板怎么知道自己在哪个预设下**（0.47.0）：侧栏页签是客户端全局注册的，和预设无关，所以面板会读宿主的会话投影（`ctx.get('sessions')` 拿到客户端服务后取 `list.getSnapshot().byId[sessionId].projectionValues.agentPreset`，取不到再退 `manager.projectionValues(sessionId)`；读取走 `ctx.get`，因为插件没有 inject `sessions`，直接用 `ctx.sessions` 在 cordis 里会抛 `cannot get property "sessions" without inject`。注意 `ClientSessions` 自己**没有** `projectionValues` 方法，这是 0.47.1 修的洞）。当前会话不是「统计分析」预设时，页签条上方出现一条可关掉（记忆在浏览器 `localStorage`）的提示，说明智能体看不到 `pspp_*` 工具、但面板本身仍能直接操作数据、新建会话选「统计分析」即可同时启用。读不到投影（旧宿主）一律当作「未知」，什么都不变。**注意入口本身无法按会话消失**：官方右侧栏的页签类型注册是全局的，引导入口不会因预设隐藏。
 
@@ -560,7 +560,7 @@ CSV 导入规则：自动识别表头；列名里非法字符替换成 `_`、数
 
 **Stata 导入**（`.dta`，release 117/118）：`lib/dta.js` 读带标签的分段格式，处理 `<K>`（16 位）/`<N>`（64 位）的二进制字段、117/118 之间名字段从 33 变到 129、标签段从 81 变到 321 的差异（宽度按段长除变量数推导），类型 byte/int/long/float/double/str#，缺失值按各类型的顶部编码判成系统缺失，字符串段与格式串（`%9.0g`→`F9.0`）转成 PSPP 的宽度小数位，变量标签与值标签一并带过来。Stata 12 及更早（113–115，无标签的定长格式）与含 strL 长字符串的文件会给出明确提示而不是读到半截。用 R `haven` 写出的真实 118 文件做了回归测试（`test/fixtures/haven-118.dta`）。
 
-**受引擎限制的功能**（分析菜单最后一项，与 `pspp_status.capabilities.unsupported` 一一对应）：生存与竞争风险（引擎整族都没有，插件已补：Kaplan–Meier 0.75.0、Cox 0.76.0、分层 Cox 0.98.0、竞争风险 0.99.0、生命表 0.102.0、均值与百分位 0.103.0、时依协变量 0.104.0；仍未做的只有加权 Cox 的稳健方差那一类）、复杂抽样、多重插补、ANCOVA（GLM 的 WITH）、决策树/报表、另有一条语法层的限制要单独记：`REGRESSION` 在 PSPP 2.1.3 上**只认 `/METHOD=ENTER`** —— `STEPWISE`/`BACKWARD`/`FORWARD`/`REMOVE`/`TEST`/`PIN`/`POUT`/`CRITERIA`/`SINGLE` 以及 SPSS 那种独立的 `/ENTER=` 子命令全部报 `Syntax error expecting ENTER.`（0.55.2 用真引擎逐条验过并写成 smoke 断言），所以这些写法在面板里会被引擎拒绝、不会静默降级成 ENTER。CURVEFIT、多选题直接进其他过程、Durbin-Watson，每条都点开就有原因与**替代做法**（如 ANCOVA 用「回归 → 线性」加哑变量、CURVEFIT 用「计算变量」造 x²/ln(x) 再回归、DW 用「保存残差」后自己算）。
+**受引擎限制的功能**（分析菜单最后一项，与 `pspp_status.capabilities.unsupported` 一一对应）：生存与竞争风险（引擎整族都没有，插件已补：Kaplan–Meier 0.75.0、Cox 0.76.0、分层 Cox 0.98.0、竞争风险 0.99.0、生命表 0.102.0、均值与百分位 0.103.0、时依协变量 0.104.0；仍未做的只有加权 Cox 的稳健方差那一类）、复杂抽样、多重插补、ANCOVA（GLM 的 WITH）、决策树/报表、另有一条语法层的限制要单独记：`REGRESSION` 在 PSPP 2.1.3 上**只认 `/METHOD=ENTER`** —— `STEPWISE`/`BACKWARD`/`FORWARD`/`REMOVE`/`TEST`/`PIN`/`POUT`/`CRITERIA`/`SINGLE` 以及 SPSS 那种独立的 `/ENTER=` 子命令全部报 `Syntax error expecting ENTER.`（0.55.2 用真引擎逐条验过并写成 smoke 断言），所以这些写法在面板里会被引擎拒绝、不会静默降级成 ENTER。CURVEFIT（面板已有插件自算的「分析 → 回归 → 曲线估计…」，见 §7）、多选题直接进其他过程（插件已有多选题频数/交叉表，见 §6.5）、Durbin-Watson，每条都点开就有原因与**替代做法**（如 ANCOVA 用「回归 → 线性」加哑变量、CURVEFIT 用「计算变量」造 x²/ln(x) 再回归或直接点曲线估计、DW 用「保存残差」后自己算）。
 
 **导出范围**：导 Word/Excel 时路径对话框顶部有「导出范围」——「整个会话」导出全部表与图；「最近一次运行」只导最后那个动作产出的条目（面板里做的表 1/两两比较、多选题频数表、图表都算），用来避免把十几次旧分析一起塞进文档。
 
@@ -570,16 +570,16 @@ CSV 导入规则：自动识别表头；列名里非法字符替换成 `_`、数
 
 ## 12. 引擎与平台
 
-- 引擎：GNU PSPP 2.1.3（GPLv3+），按平台打包在 `engine/<process.platform>-<process.arch>/`，随包的是 `engine/linux-x64/`（23 MB、45 个共享库）；`bin/pspp` 是设好 `LD_LIBRARY_PATH`/`DYLD_LIBRARY_PATH` 的启动器，真二进制在 `libexec/`。
+- 引擎：GNU PSPP 2.1.3（GPLv3+），按平台打包在 `engine/<process.platform>-<process.arch>/`；本地工作区当前有 `engine/linux-x64/`（23 MB、45 个共享库）与 `engine/win32-x64/`，发布包只带当前平台。`bin/pspp` 是设好 `LD_LIBRARY_PATH`/`DYLD_LIBRARY_PATH` 的启动器，真二进制在 `libexec/`。
 - 平台：仓库随包 **Linux x86-64**，在原地（AlmaLinux 8, glibc 2.28）编译，所以依赖 **glibc ≥ 2.28**：RHEL/Alma/Rocky 8+、Ubuntu 18.10+/20.04+、Debian 10+、openSUSE Leap 15+ 都能跑（旧的 Fedora 44 产物要 2.43，已弃用）。
 - `lib/engine.js` 按平台选目录、按平台设动态库变量（Linux `LD_LIBRARY_PATH`、macOS `DYLD_LIBRARY_PATH`、Windows `PATH`）；找不到本平台引擎时 `pspp_status` 会给出 `hint`，按提示跑 `npm run engine:fetch` 即可从 Release 取回。
-- **五个平台的引擎由 CI 产出**（`.github/workflows/build-engine.yml`，标签 `engine-v*`）：`engine-linux-x64`（10.2 MB）、`engine-linux-arm64`（9.7 MB）、`engine-darwin-arm64`（8.6 MB）、`engine-darwin-x64`（8.9 MB）、`engine-win32-x64`（23.3 MB），已发布在 Release `engine-v1`。仓库里**只随包 `engine/linux-x64`**，其余平台用 `npm run engine:fetch` 下载。
-- 插件自身的 CI 是 `.github/workflows/test.yml`（Node 20/22/24 跑 `node --check` + 纯函数测试；需要引擎的 `smoke`/`routes`/`flow`/`tools` 在 Linux 与 win32-x64/darwin-arm64 三平台各跑一遍）；**改插件 JS 不触发引擎重编**，引擎只在换 PSPP 版本/依赖基线/新平台时重编。
+- **五个平台的引擎由 CI 产出**（`.github/workflows/build-engine.yml`，标签 `engine-v*`）：`engine-linux-x64`（10.2 MB）、`engine-linux-arm64`（9.7 MB）、`engine-darwin-arm64`（8.6 MB）、`engine-darwin-x64`（8.9 MB）、`engine-win32-x64`（23.3 MB），已发布在 Release `engine-v1`（体积为历史 CI 实测）。`engine/` 不入 Git；本地工作区可以同时放多个平台目录，`npm run pack` **只把当前平台打进包**，其余平台用 `npm run engine:fetch` 下载。
+- 插件自身的 CI 是 `.github/workflows/test.yml`（Node 22/24 跑 `node --check` + 纯函数测试；需要引擎的 `smoke`/`routes`/`flow`/`tools`/`weight`/`poll`/`redraw`/`repro` 在 Linux 与 win32-x64/darwin-arm64 三平台各跑一遍；`pdf-notes` 由单独的 ubuntu job 带 poppler 跑；`doctor`/`verify:pack` 只在 Node 24 腿跑）；**改插件 JS 不触发引擎重编**，引擎只在换 PSPP 版本/依赖基线/新平台时重编。
 - 运行时 npm **零依赖**，无 peerDependencies；右侧栏用 DSH 0.2.2-rc.1 起内置的官方接口，`dsh-better-sidebar` 已移除。
 
 ---
 
-## 12.0 轮询与数据来源标记（0.25.0）
+## 12.1 轮询与数据来源标记（0.25.0）
 
 面板开着的时候每 3 秒拉一次心跳：`GET api/heartbeat` 只回签名（`id`、版本、引擎来源、工作目录、数据集的来源路径/文件别名/例数/变量数/变量字典摘要/脏标记/打开时间、输出条目数与最后一条 id、日志尾、导入说明条数、两类多选题状态、拆分/加权/选择开关、最近错误、撤销栈状态），不含任何矩阵，几百字节。签名真的变了才去拉完整 `api/state`（那里才有 `items` 与每张表的矩阵）。完整状态自己带着这几百字节的签名（`state.signal`），所以面板拉完状态就知道下一次该拿什么比对，不会多读一轮。
 
@@ -587,7 +587,7 @@ CSV 导入规则：自动识别表头；列名里非法字符替换成 `_`、数
 
 导入时被改名的列，除了 4 秒的提示，还在状态栏留下常驻的「导入说明 N」入口（`state.importNotes`，打开列出每一列改名的原因与原名所在的变量标签）。
 
-## 12.1 导入改名与超大表提示（0.23.25）
+## 12.2 导入改名与超大表提示（0.23.25）
 
 PSPP 的变量名只能用 ASCII、最长 64 字符且不能重复，而电子表格的表头三者都可能违反。导入时按规则改名，并在面板提示里列出被改的列（agent 侧走 `pspp_open` 的 `renamed` 字段），原表头一律保留为变量标签：
 
@@ -599,9 +599,9 @@ PSPP 的变量名只能用 ASCII、最长 64 字符且不能重复，而电子�
 
 只有表头的 CSV 现在导入为 0 个个案（此前会多出一个全缺失的幻影个案）。矩阵超过 500 行的表（典型情况：连续变量放进了频率表）会自动附一条注，说明这张表为什么这么长、该改用描述统计，注随表进入 Word/Excel/PDF 导出。
 
-## 12.2 性能基线与会话内存（0.23.28）
+## 12.3 性能基线与会话内存（0.23.28）
 
-测试机（Fedora 44 x86-64、32 GB 内存）实测：
+历史基线快照（2026-11-14，Fedora 44 x86-64、32 GB 内存；未在 1.2.3 重测）：
 
 | 场景 | 时间 | 结果 |
 | --- | --- | --- |
@@ -621,7 +621,7 @@ PSPP 的变量名只能用 ASCII、最长 64 字符且不能重复，而电子�
 
 字符串分组变量的引号：`T-TEST`/`MANN-WHITNEY`/`KRUSKAL-WALLIS` 按变量类型自动决定 `grp('A' 'B')` 还是 `grp(0 1)`；码里的单引号双写。此前工具侧漏了引号，引擎只回「Syntax error expecting string.」，完全不提引号。
 
-## 12.3 缺失值与变量类型（0.24.0 起）
+## 12.4 缺失值与变量类型（0.24.0 起）
 
 从 0.24.0 / 0.24.1 开始，面板与工具共用同一套口径，几点值得记住：
 
@@ -651,24 +651,24 @@ SPSS 数据里最常见的两个坑，这一版都按 SPSS 的口径处理了：
 | 判别分析 | `DISCRIMINANT` | `DISCRIMINANT is not yet implemented` | 二元 Logistic + 本插件自算的判别分析（0.77.0：Fisher 线性判别、混淆矩阵、Wilks 检验）；多分类因变量另有多项 Logistic（0.82.0） |
 | 协方差分析 | `GLM x BY g WITH cov` | `GLM: Syntax error expecting MISSING, INTERCEPT, CRITERIA, METHOD, or DESIGN` | 线性回归 + 组别哑变量（组别先「重新编码为不同变量」成 0/1） |
 | 一般线性模型（多因变量/混合/重复测量） | `GLM x y BY g`、`UNIANOVA`、`MIXED` | `Multivariate analysis is not yet implemented`、`UNIANOVA is not yet implemented`、`MIXED is not yet implemented` | 只有单变量 GLM；多因变量逐个跑 |
-| 生存分析 | `COXREG`、`KM` | `COXREG is not yet implemented`、`KM is not yet implemented` | 无 |
+| 生存分析 | `COXREG`、`KM` | `COXREG is not yet implemented`、`KM is not yet implemented` | **插件自算**：Kaplan–Meier、Cox（含分层与时依协变量）、竞争风险、生命表、生存均值与百分位（见 §7） |
 | 决策树 | `TREE` | `TREE is not yet implemented` | 无 |
 | 报表 / 代码簿 | `REPORT`、`CODEBOOK` | `REPORT is not yet implemented`、「Unknown command CODEBOOK」 | 输出导航栏 + 导出 Word/Excel/PDF |
-| P-P / Q-Q 概率图 | `PPLOT` | `PPLOT is not yet implemented` | `EXAMINE /PLOT=NPPLOT` 给正态性检验，不给图 |
+| P-P / Q-Q 概率图 | `PPLOT` | `PPLOT is not yet implemented` | **插件自绘**：图形 → P-P / Q-Q 图（0.69.0）；`EXAMINE /PLOT=NPPLOT` 仍给正态性检验表 |
 | 曲线估计 | `CURVEFIT` | `CURVEFIT is not yet implemented` | 菜单「分析 → 回归 → 曲线估计…」（0.94.0，插件自算 11 个模型）；引擎侧没有替代命令 |
 | 偏相关 | `PARTIAL CORR` | `PARTIAL CORR is not yet implemented` | **插件自算**：「分析 → 相关 → 偏相关…」，残差法，支持逐对与矩阵两种表 |
-| 多选题 | `MULT RESPONSE`、`SUMMARIZE` | `MULT RESPONSE is not yet implemented`、`SUMMARIZE is not yet implemented`（`MRSETS` 本身能定义，且能存进 `.sav`，但没有任何过程会用它算数） | **插件自算**：`MRSETS` 定义集 + 频数/交叉表（见 6.6），量表不能直接喂给 `CROSSTABS` |
+| 多选题 | `MULT RESPONSE`、`SUMMARIZE` | `MULT RESPONSE is not yet implemented`、`SUMMARIZE is not yet implemented`（`MRSETS` 本身能定义，且能存进 `.sav`，但没有任何过程会用它算数） | **插件自算**：`MRSETS` 定义集 + 频数/交叉表（见 6.5），量表不能直接喂给 `CROSSTABS` |
 | 非线性回归 | `NLR` | `NLR is not yet implemented` | 无 |
 | 对数线性 / 分层对数线性 | `HILOGLINEAR`、`LOGLINEAR`、`GENLOG` | 三者均 `is not yet implemented` | 一般对数线性分析（0.97.0，插件自算，见上一节）；分层与结构零模型仍无 |
 | 多维标度 | `ALSCAL`、`PROXIMITY` | `ALSCAL is not yet implemented`、「Unknown command PROXIMITY」 | 菜单「分析 → 降维 → 多维标度…」（0.95.0，插件自算经典多维标度）；引擎侧没有替代命令 |
-| 有序回归 / 概率回归 | `PLUM` | `PLUM is not yet implemented` | 可退化成二分类 Logistic（切一刀），会丢信息 |
+| 有序回归 / 概率回归 | `PLUM` | `PLUM is not yet implemented` | **插件自算**有序 Logistic（0.83.0）；也可退化成二分类 Logistic（切一刀），会丢信息 |
 | 缺失值分析 | `MVA` | `MVA is not yet implemented` | 「描述」看有效数；各过程自己做列表删除 |
 | 多重插补 | `MULTIPLE IMPUTATION` | 「Unknown command MULTIPLE」 | 无 |
 | 复杂抽样 | `CSDESCRIPTIVES` | `CSDESCRIPTIVES is not yet implemented` | 无（加权个案可做设计权重的点估计，没有方差估计） |
 | 广义线性模型 | `GENLIN` | 「Unknown command GENLIN」 | 线性回归与二元 Logistic 两个特例可用 |
-| 层次聚类 | `CLUSTER` | `CLUSTER is not yet implemented` | 只有快速聚类（`QUICK CLUSTER`） |
+| 层次聚类 | `CLUSTER` | `CLUSTER is not yet implemented` | **插件自算**系统聚类（0.79.0）；引擎只有快速聚类（`QUICK CLUSTER`） |
 | 数据重构 | `CASESTOVARS`、`VARSTOCASES` | 两者均 `is not yet implemented` | **插件已补（0.33.0）**：数据 → 重构 的两个对话框在宿主侧对矩阵做长宽转换，不经过引擎语法 |
-| 图表构建器 | `GGRAPH` | `GGRAPH is not yet implemented` | 插件自绘 SVG 六种图；引擎的 `GRAPH /BAR` 也能出图，但样式不可控 |
+| 图表构建器 | `GGRAPH` | `GGRAPH is not yet implemented` | 插件自绘 SVG（11 种图表模型）；引擎的 `GRAPH /BAR` 也能出图，但样式不可控 |
 | 别名命令 | `K-MEANS` | 「Unknown command K」 | 用 `QUICK CLUSTER`，面板对话框已对应 |
 
 ### 13.2 能跑但会静默丢结果（最危险的一类，插件已绕过）
@@ -706,7 +706,7 @@ SPSS 数据里最常见的两个坑，这一版都按 SPSS 的口径处理了：
 - 「转置」沿用 `FLIP`，而 `FLIP` **只保留数值列**：字符串列的内容会被静默丢掉（转置后是缺失值 `.`），变量名变成 `VAR000`、`VAR001`…，并多出 `CASE_LBL` 一行。0.23.30 起面板检测到字符串变量会先弹确认框（勾「我明白」才执行），`api/flip` 需要 `force: true` 才放行，否则报错并列出会丢哪几列；要保住内容请先「重新编码为不同变量」成数值。
 - 缺失值只支持离散数值列表，不支持 `LO THRU HI` 这类范围表达式（引擎支持，UI 未开放）。
 - 一次只处理一个工作数据集（`DATASET` 命令引擎支持，未暴露到 UI）。
-- 撤销栈 30 步、超过 1200 万个单元格不记录；行高固定，列宽可拖。
+- 撤销栈 30 步、超过 1200 万个单元格不记录（内存预算默认 400 万格，见 §2.1.3）；行高固定，列宽可拖。
 - 「加权个案」需数值权重变量；「拆分文件」只支持按变量分层。
 
 ---
@@ -806,22 +806,22 @@ SPSS 数据里最常见的两个坑，这一版都按 SPSS 的口径处理了：
 | （无对应） | 视图 → 结果句子… | 插件自算（0.110.0；0.122.0 多一段 APA 写法）：把最近一次运行的表写成句子，句数、全部复制、逐句复制、APA 行（p 与 r 不写前导 0）、认不出的表列在下面；和 `pspp_sentences` 同一套判断 |
 | 帮助 → 关于 | 帮助 → 关于 PSPP 分析 | 原生 |
 
-规模：分析菜单 65 个可点条目（PSPP 过程对话框、插件自算的过程与图表入口混排在一起，逐条对照见上一节的菜单映射）、转换 8 个、数据 10 项、图形 7 种、输出工具 40 个（`pspp_*`，对话里可直接调用，和面板走同一套引擎与会话数据集）。
+规模：分析菜单混排 PSPP 过程对话框与插件自算的过程/图表入口（逐条对照见上一节的菜单映射）、转换/数据菜单、图形菜单（`lib/charts.js` 11 种图表模型 + 宿主侧 KM/树状图/时间序列）、48 个 `pspp_*` 工具（对话里可直接调用，和面板走同一套引擎与会话数据集）。
 
 ---
 
 ## 15. 测试与仓库
 
 ```bash
-npm test          # build（语法构造 + 图表模型）+ engine（引擎定位/环境变量）+ smoke（引擎端到端）+ routes（HTTP）
+npm test          # 67 个套件（纯函数 + jsdom + 真引擎等；清单见 package.json scripts.test）
 npm run bundle-engine   # 从系统 PSPP 重新打包 engine/<本机平台>/
 node scripts/bundle-engine.mjs --from-prefix out --platform linux-x64   # 从容器里编好的 prefix 导入
 ```
 
-- 测试：`npm test` 依次跑 67 个套件（纯函数、jsdom 面板、真引擎 smoke/routes/flow/poll、设置存储、路径白名单、预设挂载、缺失值、重复个案、异常个案、精确检验与风险差、分层卡方、多因子对比、引擎崩溃文案），全绿时共 991 条 ok 断言（Linux 与 Windows 相同；含装了 poppler 才跑的 1 条 pdf-notes —— 不装 poppler 是 990） —— `build` 覆盖每个对话框的语法构造与八种图表模型，`office` 覆盖 Word/Excel 的 XML 结构与公式映射，`tables`/`regression` 覆盖统计量与括号、`poll` 覆盖轮询签名与数据集指纹，`repro` 覆盖复现包（它 spawn 引擎，所以属于 engine job 而不是 pure tests）与 `engine` 覆盖引擎定位（平台目录优先、扁平回退、动态库变量分平台），`tools` 覆盖 48 个工具的 `execute()` 与输出渲染，`smoke` 里的 ONEWAY 用例覆盖「真引擎那张 `Multiple Comparisons (score)` 表上的两两比较注文」，`weight` 覆盖「上一轮 WEIGHT BY 被重放时注文怎么说」（真引擎跑通打开、分析、变换、图表、三种汇总表与五个导出工具，另有强制字符串列的 A 格式宽度往返），`preset` 覆盖「48 个工具只在预设半挂载、缺宿主半要抛错、bundle patch 仍带预设」，`update` 覆盖版本比较、缓存与「检查失败不等于已是最新」，`import` 覆盖导入向导（跳过行、列名/类型覆盖、缺失值标记、预览不动数据集），`redraw` 覆盖「每种图型都能按原类型重绘、几何型图拒绝换类型、拼版与未知类型各自的说法」，`charts` 覆盖副标题位置与删除、拼版单文档/顺序/像素尺寸与间隙、3× 导出的像素倍数，`apa` 覆盖 APA 写法（p / r / R² / α 不写前导 0、`p < .001`、t 带 df、方差分析给 η²、独立样本 t 给 d、认不出的过程进 `skipped` 不猜），`docs` 覆盖「文档链接不指向空文件、FEATURES 版本戳等于 package.json、CHANGELOG 首段是被发的版本、PLAN 六节齐全、SCOPE 回答三问」，`crash` 覆盖引擎缺陷 banner 的中文文案（Linux 139 与 Windows 3 同一条分支、不泄露 build_system、普通语法错误不被误判）。**退出码纪律（0.54.98 起）**：每个套件的失败必须让 `node test/x.mjs` 以非零退出码结束 —— `check()` 的 catch 里设 `process.exitCode = 1`，末尾再兜一次；`test/regression.mjs` 曾把这一句写在文件中部，导致其后一千多行的失败只打印不生效，Win10 用逐条 TAP 抓到。仓库级抽查法：对每个套件在最后一个 `check(` 块里插一条 `assert.ok(false)`，脚本 `rc` 必须非零（`test/zip.mjs` 是辅助模块、不打 `ok` 行，属预期例外）。全仓普查（0.54.99）结论：34 个套件注入 `throw` 后全部 `rc=1`（`update` 之后加入，同形），没有第二个 `regression` 那样的静默失败；但 `client`/`smoke`/`routes`/`exact`/`pdf-notes` 五个是**崩溃型**（失败时一条 `ok` 都不打，只吐堆栈），按「逐套件 `^ok` 表」比对版本时会把「断言红了」误读成「套件没跑」，做版本对照要按 `rc` 而不是 `^ok` 基数判断。失败行统一以 `FAIL ` 开头、后接用例名（0.56.2 起全部 29 个打失败行的套件同形：`FAIL  <用例名>` 或 `FAIL  <用例名>: <异常文案>`）；`pdf-notes` 在没装 `pdftotext` 的机器上永远 `exit 0` + 一行 skip，是唯一「本机不可证伪」的断言，只由 CI 的 `pdf-notes` job 覆盖。
+- 测试：`npm test` 依次跑 67 个套件（纯函数、jsdom 面板、真引擎 smoke/routes/flow/poll、设置存储、路径白名单、预设挂载、缺失值、重复个案、异常个案、精确检验与风险差、分层卡方、多因子对比、引擎崩溃文案），全绿时断言条数以 `npm test` 输出为准（含装了 poppler 才跑的 1 条 pdf-notes；不装 poppler 时少 1 条） —— `build` 覆盖每个对话框的语法构造与 11 种图表模型，`office` 覆盖 Word/Excel 的 XML 结构与公式映射，`tables`/`regression` 覆盖统计量与括号、`poll` 覆盖轮询签名与数据集指纹，`repro` 覆盖复现包（它 spawn 引擎，所以属于 engine job 而不是 pure tests）与 `engine` 覆盖引擎定位（平台目录优先、扁平回退、动态库变量分平台），`tools` 覆盖 48 个工具的 `execute()` 与输出渲染，`smoke` 里的 ONEWAY 用例覆盖「真引擎那张 `Multiple Comparisons (score)` 表上的两两比较注文」，`weight` 覆盖「上一轮 WEIGHT BY 被重放时注文怎么说」（真引擎跑通打开、分析、变换、图表、三种汇总表与五个导出工具，另有强制字符串列的 A 格式宽度往返），`preset` 覆盖「48 个工具只在预设半挂载、缺宿主半要抛错、bundle patch 仍带预设」，`update` 覆盖版本比较、缓存与「检查失败不等于已是最新」，`import` 覆盖导入向导（跳过行、列名/类型覆盖、缺失值标记、预览不动数据集），`redraw` 覆盖「每种图型都能按原类型重绘、几何型图拒绝换类型、拼版与未知类型各自的说法」，`charts` 覆盖副标题位置与删除、拼版单文档/顺序/像素尺寸与间隙、3× 导出的像素倍数，`apa` 覆盖 APA 写法（p / r / R² / α 不写前导 0、`p < .001`、t 带 df、方差分析给 η²、独立样本 t 给 d、认不出的过程进 `skipped` 不猜），`docs` 覆盖「文档链接不指向空文件、FEATURES 版本戳等于 package.json、SCOPE 回答三问」，以及工作区里存在本地忽略的 CHANGELOG.md / PLAN.md 时的条件检查（首段版本、六节顺序；干净检出 / CI 不存在这两个文件时跳过），`crash` 覆盖引擎缺陷 banner 的中文文案（Linux 139 与 Windows 3 同一条分支、不泄露 build_system、普通语法错误不被误判）。**退出码纪律（0.54.98 起）**：每个套件的失败必须让 `node test/x.mjs` 以非零退出码结束 —— `check()` 的 catch 里设 `process.exitCode = 1`，末尾再兜一次；`test/regression.mjs` 曾把这一句写在文件中部，导致其后一千多行的失败只打印不生效，Win10 用逐条 TAP 抓到。仓库级抽查法：对每个套件在最后一个 `check(` 块里插一条 `assert.ok(false)`，脚本 `rc` 必须非零（`test/zip.mjs` 是辅助模块、不打 `ok` 行，属预期例外）。全仓普查（0.54.99）结论：34 个套件注入 `throw` 后全部 `rc=1`（`update` 之后加入，同形），没有第二个 `regression` 那样的静默失败；但 `client`/`smoke`/`routes`/`exact`/`pdf-notes` 五个是**崩溃型**（失败时一条 `ok` 都不打，只吐堆栈），按「逐套件 `^ok` 表」比对版本时会把「断言红了」误读成「套件没跑」，做版本对照要按 `rc` 而不是 `^ok` 基数判断。失败行统一以 `FAIL ` 开头、后接用例名（0.56.2 起全部 29 个打失败行的套件同形：`FAIL  <用例名>` 或 `FAIL  <用例名>: <异常文案>`）；`pdf-notes` 在没装 `pdftotext` 的机器上永远 `exit 0` + 一行 skip，是唯一「本机不可证伪」的断言，只由 CI 的 `pdf-notes` job 覆盖。
 - smoke：真实引擎跑一遍打开 → 分析 → 保存。
 - **真浏览器端到端（0.119.0 起，0.122.0 为 10 条）**：`npm run e2e` → `test/e2e.mjs`，10 条断言，自己起一个最小宿主（`node:http` 随机端口；页面依次加载 React 19 的四个 CJS 产物、真 `client.js` bundle 与一小段 harness；harness 提供假的 `sidebarRightTabs`/`sidebarRight` 与 `slots`、把插件 `apply(ctx)` 挂上、把官方页签正文 `component` 渲染进 480 px 宽的 `#side`；`/analytics/*` 交给 `lib/routes.js` 的 handler），用真 Chromium 打开并截图。它断言的是 jsdom 判不了的东西：每个顶层菜单的弹层与子菜单必须完整落在侧栏内（480 px 与 380 px 两个宽度）、帮助 → 打开示例数据后输出里真出现 `Descriptive Statistics`/`Statistics`/`chart: `、描述… 对话框跑完多一张表、「方法建议…」点「运行」真跑一条建议（对话框关掉、输出多表）、「图形 → 条形图」真画一张 SVG（图元数 ≥ 10、属性里没有 `NaN`）、成册报告导出后用 `file://` 逐张查图 `naturalWidth > 0`（打印预览不缺图）、控制台不许有报错。**不进 `npm test`** —— Chromium 是 260 MB 的外部依赖，找不到就打印一行 skip 并 exit 0；CI 里是独立 job。
-- routes：43 个 `api/*` 端点的 200/400 分支（含撤销/重做、查找/替换、格式转换、上传、工作表列表、偏相关、两两比较、表 1/表 2、多选题、会话回收、`api/heartbeat`、新增的 `api/settings`）。
+- routes：`lib/routes.js` 里各 `api/*` 路由的 200/400 分支（含撤销/重做、查找/替换、格式转换、上传、工作表列表、偏相关、两两比较、表 1/表 2、多选题、会话回收、`api/heartbeat`、`api/settings`；完整清单见该文件）。
 
 目录：
 
@@ -832,9 +832,9 @@ lib/engine.js     # 引擎定位与调用
 lib/workspace.js  # 工作区：数据集、运行、保存、合并、导出、数据编辑
 lib/dataset.js    # 字典与 CSV 的读写
 lib/html.js       # PSPP HTML 输出 → 表格矩阵
-lib/charts.js     # 八种图表模型与 SVG 渲染
+lib/charts.js     # 11 种图表模型与 SVG 渲染
 lib/routes.js     # HTTP 路由
-lib/tools.js      # 37 个 agent 工具
+lib/tools.js      # 48 个 agent 工具
 test/             # build.mjs / engine.mjs / smoke.mjs / routes.mjs
 docs/             # 本文档、安装说明、截图
 engine/           # PSPP 2.1.3 二进制，按平台分目录（不入 Git）
@@ -844,4 +844,4 @@ engine/           # PSPP 2.1.3 二进制，按平台分目录（不入 Git）
 
 ## 16. 一句话总结
 
-**面板里能点到的 SPSS 常见过程（分析菜单 65 个可点条目 + 8 个转换对话框 + 7 种图 + 图表编辑 + 导入导出 + 数据编辑）都在，统计由 PSPP 执行或由插件自算；对话里模型能用 48 个工具对同一份数据做同样的分析、变换和可视化。** 功效与样本量（0.108.0 由插件算，PSPP 不提供；0.117.0 补了面板对话框「分析 → 功效与样本量…」）。「帮助 → 跟着做一遍…」用内置示例数据把六步分析与数据体检串成一条路线（0.117.0）。缺的是 PSPP 2.1.3 自己没实现的那些（13.1 逐条列了引擎原文）：复杂生存模型（时依协变量）、混合/多变量模型、决策树、时间序列的 ARIMA/季节分解（平滑与序列图已在 0.80.0 由插件补上）、多重插补与复杂抽样（数据重构已在 0.33.0 由插件自己补上）（曲线估计 0.94.0、多维标度 0.95.0、一般对数线性 0.97.0、竞争风险 0.99.0、生命表 0.102.0、生存时间均值与百分位 0.103.0 已由插件补上）。
+**面板里能点到的 SPSS 常见过程（分析、转换、数据、图形菜单里的常用过程 + 图表编辑 + 导入导出 + 数据编辑）都在，统计由 PSPP 执行或由插件自算；对话里模型能用 48 个工具对同一份数据做同样的分析、变换和可视化。** 功效与样本量（0.108.0 由插件算，PSPP 不提供；0.117.0 补了面板对话框「分析 → 功效与样本量…」）。「帮助 → 跟着做一遍…」用内置示例数据把六步分析与数据体检串成一条路线（0.117.0）。缺的是 PSPP 2.1.3 自己没实现的那些（13.1 逐条列了引擎原文）：混合/多变量模型、决策树、时间序列的 ARIMA/季节分解（平滑与序列图已在 0.80.0 由插件补上）、多重插补与复杂抽样（数据重构已在 0.33.0 由插件自己补上）（曲线估计 0.94.0、多维标度 0.95.0、一般对数线性 0.97.0、竞争风险 0.99.0、生命表 0.102.0、生存时间均值与百分位 0.103.0、时依协变量 0.104.0 已由插件补上）。

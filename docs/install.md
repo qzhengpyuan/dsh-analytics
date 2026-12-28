@@ -8,10 +8,10 @@
 | --- | --- | --- | --- |
 | DeepSeek Harness | >= 0.2.2-rc.1 < 0.5.0 | 是 | 提供 Loader / 插件运行时 / Web GUI 与官方右侧栏 |
 | 官方右侧栏 | DSH 0.2.2-rc.1 起内置 | 是 | 插件通过 `ctx.sidebarRightTabs` 注册页签与文件资源，不再依赖 `dsh-better-sidebar` |
-| Node.js | ≥ 20（实测 24.x） | 是 | host 半只用内置模块；client 半 `require('react')` 由 DSH 提供 |
-| 平台 | Linux x64 · Windows x64（实测）；Linux arm64 · macOS arm64/x64（未验证构建） | 是 | Release 的 .tgz 带 `engine/linux-x64/` 与 `engine/win32-x64/`；其余平台用 `npm run engine:fetch` 从 `engine-v1` 拉 `engine-<platform>.tgz`，或按「引擎重建」自己编 |
+| Node.js | ≥ 20（`engines.node`；CI 实测 22、24；本机 24.x） | 是 | host 半只用内置模块；client 半 `require('react')` 由 DSH 提供 |
+| 平台 | Linux x64 · Windows x64（实测）；Linux arm64 · macOS arm64/x64（未验证构建） | 是 | Release 按平台分别挂 `dsh-analytics-pspp-<版本>-<平台>.tgz`，每个包只带对应平台的 `engine/<平台>/`；未列出的平台用 `npm run engine:fetch` 从 `engine-v1` 拉 `engine-<platform>.tgz`，或按「引擎重建」自己编 |
 | glibc | ≥ 2.28 | 是 | 引擎在 AlmaLinux 8（glibc 2.28）上编译，见「引擎重建」 |
-| 磁盘 | 约 26 MB | 是 | `engine/linux-x64/` 23 MB + 代码与文档（portable 包 3 MB，装完再取引擎） |
+| 磁盘 | 约 26 MB（linux-x64 实测） | 是 | `engine/linux-x64/` + 插件代码；本轮实测自带引擎包压缩 10.6 MB、解压/安装后 26.2 MB；portable 包压缩 0.7 MB、安装后约 2.4 MB，装完再取引擎 |
 | 系统 PSPP | — | **否** | 插件优先用包内 `engine/<平台>-<架构>/bin/pspp` |
 
 npm 依赖：**无运行时 npm 依赖**，也没有 peerDependencies。
@@ -28,25 +28,25 @@ npm pack dsh-analytics-pspp@<版本> --registry=https://registry.npmjs.org
 
 ## 安装（从 Release 的 .tgz 手工装）
 
-每个版本都按平台挂 `dsh-analytics-pspp-<版本>-<平台>.tgz`（如 `-linux-x64`、`-win32-x64`，各自带对应平台的引擎，约 34 MB）；0.49.0 之前叫 `dsh-analytics-<版本>-<平台>.tgz`，0.31.5 及更早只有一个不带平台后缀的 `dsh-analytics-<版本>.tgz`：
+每个版本都按平台挂 `dsh-analytics-pspp-<版本>-<平台>.tgz`（如 `-linux-x64`、`-win32-x64`，各自带对应平台的引擎；压缩后约 10–23 MB，本轮实测 `linux-x64` 为 10.6 MB）；0.49.0 之前叫 `dsh-analytics-<版本>-<平台>.tgz`，0.31.5 及更早只有一个不带平台后缀的 `dsh-analytics-<版本>.tgz`：
 
 ```bash
 # 1. 下载：到 releases/latest 页拿 dsh-analytics-pspp-<版本>-<平台>.tgz
 curl -L -O https://github.com/qzhengpyuan/dsh-analytics/releases/download/v<版本>/dsh-analytics-pspp-<版本>-linux-x64.tgz
 
 # 2. 装进目标 profile（<profile> = web / desktop …）
-dsh plugin --profile <profile> add file:$PWD/dsh-analytics-<版本>-linux-x64.tgz
+dsh plugin --profile <profile> add file:$PWD/dsh-analytics-pspp-<版本>-linux-x64.tgz
 
 # 3. 让 profile 把这个包当成 bundle，它的 cordis.patch.yml 才会被读入：
-#    编辑 ~/.dsh/profiles/<profile>/package.json，把 "dsh-analytics" 加进 dsh.profile.bundles
+#    编辑 ~/.dsh/profiles/<profile>/package.json，把 "dsh-analytics-pspp" 加进 dsh.profile.bundles
 #    或者用 plugin_manager install_bundle 指向同一个 .tgz
 
-# 4. 重载：设置 → 插件 → dsh-analytics 关一次再开（host 半重载；面板里已打开的数据集会清空）
+# 4. 重载：设置 → 插件 → dsh-analytics-pspp 关一次再开（host 半重载；面板里已打开的数据集会清空）
 ```
 
-校验：`sha256sum dsh-analytics-pspp-<版本>-linux-x64.tgz`，与 Release 里的 `SHA256SUMS-<版本>` 对比。
+校验：`sha256sum dsh-analytics-pspp-<版本>-linux-x64.tgz`，与 Release 里的 `SHA256SUMS` 对比（资产名不带版本号）。
 
-这个 .tgz 已经在临时目录里 `pnpm add file:…` 验过：宿主半 `import('dsh-analytics')` 与预设半 `import('dsh-analytics/tools')` 都能解析，`engine/linux-x64/bin/pspp --version` 打印 `pspp (GNU PSPP) 2.1.3`。客户端半是浏览器模块（`window.__ModuleLoader__`），在 Node 里 import 会报 `window is not defined`，属正常。
+这个 .tgz 已经在临时目录里 `npm install file:…` 验过：宿主半 `import('dsh-analytics-pspp')` 与预设半 `import('dsh-analytics-pspp/tools')` 都能解析（都导出 `apply` / `inject` / `name`），`engine/linux-x64/bin/pspp --version` 打印 `pspp (GNU PSPP) 2.1.3`。客户端半是浏览器模块（`window.__ModuleLoader__`），在 Node 里 import 会报 `window is not defined`，属正常。
 
 **平台承诺**：`linux-x64` 与 `win32-x64` 是实测过的（本仓库全部测试 + Windows 10 独立复验）；`linux-arm64`、`darwin-arm64`、`darwin-x64` 的引擎在 `engine-v1` 里有产物（CI 构建成功），但**没有真机验证**，按「未验证构建」理解。
 
@@ -59,7 +59,7 @@ git clone https://github.com/qzhengpyuan/dsh-analytics.git && cd dsh-analytics
 node scripts/install.mjs web                    # 干跑：下载、比对 SHA256SUMS、打印下面两步
 node scripts/install.mjs web --apply            # 真的装进 profile「web」
 node scripts/install.mjs desktop --apply        # 换 profile 就把第一个参数换掉
-node scripts/install.mjs --offline /path/to/dsh-analytics-pspp-<版本>.tgz   # 不联网
+node scripts/install.mjs --offline /path/to/dsh-analytics-pspp-<版本>-linux-x64.tgz   # 不联网
 ```
 
 要点：
@@ -68,8 +68,8 @@ node scripts/install.mjs --offline /path/to/dsh-analytics-pspp-<版本>.tgz   # 
 - **profile 名**：不写就用唯一的那个；机器上有多个 profile 时脚本会报错并列出名字（以前写死 `web`，在只有 `desktop` 的机器上会装进不存在的 profile）。
 - **代理**：Node 的 `fetch` 默认不读代理变量，走代理要 `NODE_USE_ENV_PROXY=1 https_proxy=… node scripts/install.mjs`。
 - **按最新发布取版本号**：脚本读 `releases/latest` 的 tag，不写死版本；`SHA256SUMS` 里有这个资产就比对，没有就打印校验和并提示「未能自动比对」（0.27.0 起的发布都有）。
-- **改 profile 前先备份**：往 `~/.dsh/profiles/<profile>/package.json` 的 `dsh.profile.bundles` 里加 `dsh-analytics` 之前，会先写一份 `package.json.before-dsh-analytics`。
-- 装完仍要**停→启一次插件**（设置 → 插件 → dsh-analytics）让宿主半换到新代码；面板里已打开的数据集会清空。
+- **改 profile 前先备份**：往 `~/.dsh/profiles/<profile>/package.json` 的 `dsh.profile.bundles` 里加 `dsh-analytics-pspp` 之前，会先写一份 `package.json.before-dsh-analytics-pspp`。
+- 装完仍要**停→启一次插件**（设置 → 插件 → dsh-analytics-pspp）让宿主半换到新代码；面板里已打开的数据集会清空。
 
 ## 安装（目录直装，已验证）
 
@@ -84,11 +84,11 @@ plugin_manager install_bundle <项目目录>
 
 装完检查：
 
-- Loader 里出现 entry `include:analytics`（`plugin_manager list_plugins` 可见 `dsh-analytics`）
+- Loader 里出现 entry `include:analytics`（`plugin_manager list_plugins` 可见 `dsh-analytics-pspp`）
 - 新建会话时预设选择器里出现 **统计分析**（`preset-analytics`）；选中它之后对话里出现 48 个工具：`pspp_status` `pspp_open` `pspp_new` `pspp_add_variable` `pspp_append_cases` `pspp_variables` `pspp_data` `pspp_run` `pspp_run_file` `pspp_convert` `pspp_analyze` `pspp_transform` `pspp_chart` `pspp_publication_table` `pspp_profile` `pspp_sentences` `pspp_numbers` `pspp_power` `pspp_advise` `pspp_repro` `pspp_pairwise` `pspp_partial` `pspp_cluster` `pspp_timeseries` `pspp_discriminant` `pspp_cox` `pspp_competing` `pspp_survival_means` `pspp_lifetable` `pspp_multinomial` `pspp_twostage` `pspp_wls` `pspp_poisson` `pspp_correspondence` `pspp_loglinear` `pspp_mds` `pspp_curve` `pspp_mca` `pspp_distribution` `pspp_ordinal` `pspp_edit_chart` `pspp_save` `pspp_merge` `pspp_export_document` `pspp_export_office` `pspp_export_chart` `pspp_report_book` `pspp_export`
 - 别的预设（standard / Blender / 逆向渗透 / 小说…）的会话里**没有**任何 `pspp_*` 工具——这是刻意的，见 README「Agent 工具」
 - 调用 `pspp_status` 应返回 `engine.source: "bundled"`、`engine.version: "pspp (GNU PSPP) 2.1.3"`，`engine.binary` 指向 `engine/linux-x64/bin/pspp`
-- 刷新页面后，右侧栏页签条出现 **PSPP**
+- 刷新页面后，右侧栏页签条出现 **统计分析**
 
 ## 分发（打 tgz）
 
@@ -96,12 +96,12 @@ plugin_manager install_bundle <项目目录>
 
 ```bash
 cd <项目目录>
-npm run pack            # → dsh-analytics-<版本>-<平台>-<架构>.tgz（自带引擎，实测 13 MB）
-npm run pack:portable   # → dsh-analytics-<版本>-portable.tgz（不含引擎，实测 3.0 MB）
+npm run pack            # → dsh-analytics-pspp-<版本>-<平台>.tgz（自带当前平台引擎；linux-x64 实测压缩 10.6 MB / 解压 26.2 MB）
+npm run pack:portable   # → dsh-analytics-pspp-<版本>-portable.tgz（不含引擎；实测压缩 0.7 MB / 解压约 2.4 MB）
 ```
 
-- **自带引擎版**：解包即用，只能给同一平台（`engine/<平台>-<架构>/`）。本机这份压缩后 13 MB。
-- **通用版**：装完在插件目录跑一次 `npm run engine:fetch` 取回本机平台的引擎（9.8 MB）。仓库已公开，匿名即可；有 `GITHUB_TOKEN` 或 `~/.dsh/.credentials.yaml` 里的 `refs.GITHUB_TOKEN` 时脚本会自动带上。
+- **自带引擎版**：解包即用，只带当前构建平台的引擎（`engine/<平台>/`），不能跨平台；`linux-x64` 实测压缩 10.6 MB、解包 26.2 MB。其它平台由 CI 各自打包（压缩后约 9–23 MB，见 Releases）。
+- **通用版**：不含引擎；装完在插件目录跑一次 `npm run engine:fetch` 取回本机平台的 `engine-<平台>.tgz`（各平台约 9–23 MB，见 Releases）。仓库已公开，匿名即可；有 `GITHUB_TOKEN` 或 `~/.dsh/.credentials.yaml` 里的 `refs.GITHUB_TOKEN` 时脚本会自动带上。
 
 安装（两种包一样，用一个空目录当宿主）：
 
@@ -110,12 +110,12 @@ mkdir -p ~/dsh-plugins && cd ~/dsh-plugins
 npm init -y
 npm install ./dsh-analytics-pspp-<版本>-linux-x64.tgz     # 或 portable 版
 # 通用版再补引擎：
-(cd node_modules/dsh-analytics && npm run engine:fetch)
+(cd node_modules/dsh-analytics-pspp && npm run engine:fetch)
 ```
 
-然后在 DSH 里 `plugin_manager install_bundle ~/dsh-plugins/node_modules/dsh-analytics`。
+然后在 DSH 里 `plugin_manager install_bundle ~/dsh-plugins/node_modules/dsh-analytics-pspp`。
 
-已验证（2026-11-04）：两种 tgz 都能 `npm install` 进空项目；`import('.../dsh-analytics-pspp/index.js')` 导出 `apply/inject/name`；自带引擎版直接 `pspp --version` → `pspp (GNU PSPP) 2.1.3`；通用版 `engine:fetch` 后同样可跑，可执行位保留。
+已验证（2026-12-28，本机 `linux-x64`）：两种 tgz 都能 `npm install` 进空项目；`import('dsh-analytics-pspp')` 与 `import('dsh-analytics-pspp/tools')` 都导出 `apply/inject/name`；自带引擎版直接 `engine/linux-x64/bin/pspp --version` → `pspp (GNU PSPP) 2.1.3`；通用版不含 `engine/` 且带 `scripts/fetch-engine.mjs`，装完跑 `npm run engine:fetch` 即可取引擎（本轮未联网执行 `engine:fetch`）。
 
 tgz 里带着 GPLv3 引擎，分发时务必保留 `engine/<平台>/COPYING` 与 `NOTICE`。
 
@@ -123,7 +123,7 @@ tgz 里带着 GPLv3 引擎，分发时务必保留 `engine/<平台>/COPYING` 与
 
 ```bash
 # 在 DSH 里
-plugin_manager remove_bundle dsh-analytics
+plugin_manager remove_bundle dsh-analytics-pspp
 ```
 
 会话数据（数据集、语法、输出、图表）在 `~/.dsh/analytics/<sessionId>/`，卸载不会自动删；确认不需要后手工删。
@@ -193,27 +193,30 @@ sudo unshare -m sh -c 'mount -t tmpfs none /usr/lib64/pspp; mount -t tmpfs none 
 ```bash
 npm run engine:fetch                      # 本机平台
 node scripts/fetch-engine.mjs --platform darwin-arm64   # 指定平台
-node scripts/fetch-engine.mjs --tag engine-v2 --force   # 换 Release / 覆盖已有引擎
+node scripts/fetch-engine.mjs --tag engine-v1 --force   # 默认 tag 就是 engine-v1；换引擎基线时改成 engine-v2 之类
 ```
 
-脚本按 `engine-v*` tag 找到 Release、下载 `engine-<platform>.tgz`、先解到临时目录验证 `bin/pspp` 存在再替换 `engine/<platform>/` —— 下载失败不会把现有引擎删掉。私有仓库需要 token：环境变量 `GITHUB_TOKEN`，或 `~/.dsh/.credentials.yaml` 的 `refs.GITHUB_TOKEN`（本机已有），公开仓库可匿名。
+脚本按 `engine-v*` tag 找到 Release、下载 `engine-<platform>.tgz`、先解到临时目录验证 `bin/pspp` 存在再替换 `engine/<platform>/` —— 下载失败不会把现有引擎删掉。仓库已公开，匿名即可；有环境变量 `GITHUB_TOKEN`，或 `~/.dsh/.credentials.yaml` 的 `refs.GITHUB_TOKEN` 时脚本会自动带上（匿名限流时更稳）。
 
 手动安装等价于：把 `engine-<platform>.tgz` 解到插件目录，使 `engine/<platform>-<arch>/` 存在，`lib/engine.js` 按 `process.platform-process.arch` 自动选中。
 
-发版流程：`git tag engine-v1 && git push origin engine-v1` → CI 五条腿全跑 → 自动建 Release 并挂上 `dist/*.tgz`。macOS / Windows 三条腿目前标了 `continue-on-error`（首次跑通前算实验性），Linux 两条是稳定的。
+发版流程：`git tag engine-v1 && git push origin engine-v1` → CI 五条腿全跑（`workflow_dispatch` 可用 `legs` 只跑指定平台）→ 自动建 Release 并挂上 `dist/*.tgz`。macOS / Windows 三条腿目前标了 `continue-on-error`（首次跑通前算实验性），Linux 两条是稳定的。
 
 ## 规模与性能
 
-实测（Fedora 44 x86-64、单会话）：1 万例 × 7 变量 CSV 导入 473 ms；5 万例 1400 ms；5 万例另存 .sav 1108 ms（2.6 MB）、重开 709 ms；27 张表 + 2 张图导出 docx 573 ms（10.9 MB）/ xlsx 591 ms（8.5 MB）；3 个会话并发各跑一次回归互不干扰。
+历史基线快照（Fedora 44 x86-64、单会话，测量日期 2026-11；不是当前构建的实测）：1 万例 × 7 变量 CSV 导入 473 ms；5 万例 1400 ms；5 万例另存 .sav 1108 ms（2.6 MB）、重开 709 ms；27 张表 + 2 张图导出 docx 573 ms（10.9 MB）/ xlsx 591 ms（8.5 MB）；3 个会话并发各跑一次回归互不干扰。
 
-配置项（`cordis.patch.yml` 的 `analytics.config`）：
+部署项（`cordis.patch.yml` 的 `analytics.config`）：
 
 ```yaml
-maxRows: 200000      # 导入上限，超过截断并在状态里标 truncated
-timeoutMs: 120000    # 单个引擎进程超时
-evictIdle: true      # 释放空闲会话的数据集（默认开）
-maxIdleMs: 1800000   # 空闲多久释放（默认 30 分钟）
+engineDir: /path/to/pspp-engine   # 可选，覆盖包内 engine/
+dataDir: /path/to/dsh-home        # 可选，默认 ~/.dsh
+evictIdle: true      # 关掉后会话数据集常驻内存
+maxIdleMs: 1800000   # 空闲多久释放（毫秒）
+registerTools: false # true = 回到 0.26 之前：每个会话都挂 48 个工具
 ```
+
+用户旋钮（`maxRows` 默认 200000、`timeoutMs` 默认 120000、`safer`、`tableStyle`、`allowedDirs`、`maxExportRows`、`uiLanguage`）在面板「设置 → 选项…」里改，写 `~/.dsh/analytics/settings.json`；在 patch 里写同名键会被 settings 的默认值覆盖，不生效。`historyBudgetCells` / `historyCells` / `historyLimit` 这类内存上限仍是部署参数，可在 patch 里配。
 
 空闲回收只清内存里的数据行，`~/.dsh/analytics/<session>/work.sav` 与用户保存的文件都不动；下次请求自动重开。跑过 5 万例的会话如果一直留着，会持续占用几十 MB。
 
@@ -224,7 +227,7 @@ maxIdleMs: 1800000   # 空闲多久释放（默认 30 分钟）
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
 | 侧栏没有「统计分析」页签 | DSH 低于 0.2.2-rc.1，或页面没刷新 | 升级 DSH；刷新页面（client 走 combo 的 rev 缓存） |
-| 面板空白 / 请求 401 | 浏览器认证围栏，页面请求必须带宿主 cookie | 从 DSH 页面内打开；curl 直连需要宿主 cookie |
+| 面板空白 / 请求被拒 | 浏览器认证围栏，除 `api/version` 与 `GET api/update` 外的页面请求必须带宿主 cookie | 从 DSH 页面内打开；curl 直连需要宿主 cookie |
 | `pspp_status` 报引擎不存在 | `engine/<平台>-<架构>/bin/pspp` 丢失或平台目录不存在 | 先 `npm run engine:fetch` 拉对应平台产物；仍不行再在本机重建，或配置 `engineDir` 指向可用引擎 |
 | 引擎报 `GLIBC_2.xx not found` | 宿主 glibc 比构建机更旧 | 换更老的基线镜像重建引擎 |
 | 改 host 代码不生效 | 插件已加载进内存 | `plugin_manager` 先禁用再启用 `include:analytics` |
@@ -232,15 +235,15 @@ maxIdleMs: 1800000   # 空闲多久释放（默认 30 分钟）
 ## 维护者发版（实测经验）
 
 ```bash
-npm test && npm run pack                 # pack 才带引擎；npm run pack --with-engine 会报 Unknown cli flag
-sha256sum dsh-analytics-<版本>-linux-x64.tgz | tee SHA256SUMS
+npm test && npm run pack                 # 自带当前平台引擎；portable 用 npm run pack:portable
+sha256sum dsh-analytics-pspp-<版本>-linux-x64.tgz | tee SHA256SUMS
 git tag v<版本> && git push origin master v<版本>
 gh release create v<版本> --title … --notes-file …
 # 资产用 REST 传（/tmp 下的文件 gh 会报文件系统边界）；大文件必须关掉 Expect，
 # 否则经代理会 0 字节发出、GitHub 回 408 "Upload body timed out due to inactivity"
 curl -H "Expect:" -X POST -H "Authorization: Bearer $TOKEN" \
      -H "Content-Type: application/octet-stream" \
-     --data-binary @dsh-analytics-<版本>-linux-x64.tgz \
+     --data-binary @dsh-analytics-pspp-<版本>-linux-x64.tgz \
      "https://uploads.github.com/repos/<owner>/<repo>/releases/<releaseId>/assets?name=…"
 ```
 

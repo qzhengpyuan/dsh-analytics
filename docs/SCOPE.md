@@ -6,7 +6,7 @@
 ## 1. 装在哪、怎么装
 
 - 形态：DSH 插件（bundle `dsh-analytics-pspp`），在侧栏注册一个页签「统计分析」，路由 `/analytics`，数据落在 `~/.dsh/analytics`。
-- 引擎：插件目录内自带预编译 PSPP（`engine/<平台>-<架构>/`，Linux/macOS/Windows 各约 23 MB），**不连接系统里另装的 PSPP**，也不需要用户装 PSPP。
+- 引擎：插件目录内自带预编译 PSPP（`engine/<平台>-<架构>/`，各平台引擎压缩包约 9–23 MB，见 Releases），**不连接系统里另装的 PSPP**，也不需要用户装 PSPP。
 - 安装：`node scripts/install.mjs <profile> --apply`（下 Release 的 `.tgz`、按 `SHA256SUMS` 校验、装进 profile 并把包名加进 `dsh.profile.bundles`）；之后在「设置 → 插件」里关一次再开。
 - 卸载：从 `dsh.profile.bundles` 移除该包名即可；`~/.dsh/analytics` 里的数据集与复现包要自己删。
 
@@ -42,7 +42,7 @@ PSPP 2.1.3 里这些过程**整个不存在**（原文见 FEATURES §13.1），�
 ## 5. 怎么验
 
 ```bash
-npm test        # 67 个套件，全绿时 988 条 ok 断言（不装 poppler 987）
+npm test        # 67 个套件，断言条数以 npm test 输出为准（不装 poppler 时少 pdf-notes 的 1 条）
 npm run e2e     # 真浏览器 10 条（真 Chromium + 真引擎，不进 npm test；没装 playwright 时 skip）
 ```
 

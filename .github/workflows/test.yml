@@ -1,16 +1,15 @@
 name: test
 
 # The JavaScript half of the plugin needs no build step. The unit job runs every
-# suite that does not spawn the engine; the engine job below downloads the
-# released PSPP build and runs the ones that do (smoke, routes, pdf-notes).
+# suite that does not spawn the engine; the jobs below download the released
+# PSPP build and run the ones that do (smoke, routes, flow, tools, weight, poll,
+# redraw, repro, pdf-notes) and the cross-platform engine matrix.
 on:
   # Push/PR checks only; engine builds are in build-engine.yml.
   push:
     branches: [master]
     paths-ignore:
       - 'engine/**'
-      - 'docs/**'
-      - '**.md'
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -18,18 +17,23 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   unit:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        node: [20, 22, 24]
+        node: [22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+          cache: npm
 
       - name: syntax
         run: |
@@ -39,7 +43,7 @@ jobs:
           done
 
       - name: install dev dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       # Everything below is engine-free. Keeping the list explicit (rather than
       # a glob) means a new suite cannot slip in without being noticed, but the
@@ -111,15 +115,17 @@ jobs:
       # dsh-plugin-toolkit reads `npm pack --json`; npm 12 answers with an object
       # keyed by package name while the toolkit expects the array earlier npm
       # versions return, so the tool is pinned to the npm the runners ship
-      # (node 20 -> npm 10, node 22 -> npm 10/11).
+      # (node 22 -> npm 10/11, node 24 -> npm 11).
       - name: package manifest (doctor)
-        run: npx --yes dsh-plugin-toolkit@latest doctor .
+        if: matrix.node == 24
+        run: npx --yes dsh-plugin-toolkit@0.20.3 doctor .
 
       # Mounting is skipped: the panel registers through the official right
       # sidebar, and the toolkit's stub host has no sidebarRightTabs service.
       # test/client.mjs covers that half with a host that does have it.
       - name: package tarball (verify)
-        run: npx --yes dsh-plugin-toolkit@latest verify . --no-mount
+        if: matrix.node == 24
+        run: npx --yes dsh-plugin-toolkit@0.20.3 verify . --no-mount
 
   # The only job that renders the panel in a real browser. jsdom cannot see a
   # menu popup hanging off a 480px sidebar, and an SVG attribute React only
@@ -133,11 +139,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: install (playwright is --no-save on purpose)
         run: |
           set -euo pipefail
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           # Not a devDependency: `npm test` must stay browser-free. --no-save
           # leaves package.json and the lockfile alone.
           npm install --no-save --no-audit --no-fund playwright@1.65.1
@@ -158,6 +165,7 @@ jobs:
         # has to be on the step: `runner` is not available in a job-level env.
         env:
           E2E_ARTIFACTS: ${{ runner.temp }}/e2e
+          DSH_ANALYTICS_REQUIRE_E2E: '1'
         run: node test/e2e.mjs
 
       - name: screenshot
@@ -177,7 +185,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       # pdftotext reads the PDF back; fonts-noto-cjk is what lets PSPP's PDF
       # driver write the Chinese table notes as text instead of bare glyph ids.
@@ -213,6 +221,8 @@ jobs:
           node test/repro.mjs
 
       - name: pdf table notes
+        env:
+          DSH_ANALYTICS_REQUIRE_PDFTOTEXT: '1'
         run: node test/pdf-notes.mjs
 
   # The two jobs above only ever run the Linux engine. This one runs the same

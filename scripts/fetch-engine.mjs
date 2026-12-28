@@ -2,8 +2,8 @@
 /**
  * Install the prebuilt engine for this machine from a GitHub release.
  *
- * The repository ships `engine/linux-x64/` only; the other platforms are built
- * by `.github/workflows/build-engine.yml` and attached to a release tagged
+ * `engine/` is not committed; every platform is built by
+ * `.github/workflows/build-engine.yml` and attached to a release tagged
  * `engine-v*` as `engine-<platform>.tgz`. This script downloads the archive that
  * matches the current machine and unpacks it into `engine/<platform>/`, which is
  * the directory `lib/engine.js` looks for first.
@@ -12,9 +12,9 @@
  *   node scripts/fetch-engine.mjs --platform darwin-arm64
  *   node scripts/fetch-engine.mjs --tag engine-v1 --force
  *
- * A private repository needs a token: either `GITHUB_TOKEN` / `GH_TOKEN` in the
- * environment, or `refs.GITHUB_TOKEN` in `~/.dsh/.credentials.yaml`. Public
- * downloads work without one.
+ * The repository is public, so anonymous downloads work; when `GITHUB_TOKEN` /
+ * `GH_TOKEN` or `refs.GITHUB_TOKEN` in `~/.dsh/.credentials.yaml` is present the
+ * script sends it to avoid the anonymous rate limit.
  *
  * Options:
  *   --platform <name>  directory name to install (default: this machine's)

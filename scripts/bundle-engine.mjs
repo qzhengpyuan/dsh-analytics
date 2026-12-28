@@ -383,7 +383,7 @@ function installTool(source, name) {
     // on PATH before the executable starts.
     const wrapper = [
       '@echo off',
-      'rem Relocatable launcher for the PSPP engine bundled with dsh-analytics.',
+      'rem Relocatable launcher for the PSPP engine bundled with dsh-analytics-pspp.',
       'set "DIR=%~dp0.."',
       'set "PATH=%DIR%\\lib;%PATH%"',
       `"%DIR%\\libexec\\${name}.exe" %*`,
@@ -395,7 +395,7 @@ function installTool(source, name) {
 
   const wrapper = [
     '#!/bin/sh',
-    '# Relocatable launcher for the PSPP engine bundled with dsh-analytics.',
+    '# Relocatable launcher for the PSPP engine bundled with dsh-analytics-pspp.',
     'DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)',
     'LD_LIBRARY_PATH="$DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"',
     'DYLD_LIBRARY_PATH="$DIR/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"',
@@ -490,7 +490,7 @@ writeFileSync(join(target, 'README.md'), `# Bundled PSPP engine (${platform})
 ${version}
 
 This directory is a relocatable copy of the GNU PSPP engine used by
-dsh-analytics. It is started through \`bin/pspp${isWindows ? '.cmd' : ''}\`, a launcher
+dsh-analytics-pspp. It is started through \`bin/pspp${isWindows ? '.cmd' : ''}\`, a launcher
 that points the dynamic loader at \`lib/\`, so the plugin works on a machine
 where PSPP is not installed. \`libexec/\` holds the real binaries.
 
@@ -521,7 +521,7 @@ console.log(`engine ready: ${target} (${files} libraries, ${size})`)
 const platforms = existsSync(engineRoot)
   ? readdirSync(engineRoot).filter((name) => {
     const dir = join(engineRoot, name)
-    return statSync(dir).isDirectory() && existsSync(join(dir, 'bin', 'pspp'))
+    return statSync(dir).isDirectory() && (existsSync(join(dir, 'bin', 'pspp')) || existsSync(join(dir, 'bin', 'pspp.cmd')))
   })
   : []
 writeFileSync(join(engineRoot, 'README.md'), `# Bundled PSPP engines

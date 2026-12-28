@@ -10,21 +10,37 @@
  * 为什么不用 npm：`dsh-analytics` 这个名字在 npm 上已被 rainfun 的 FinOps 插件占用（0.4.0，
  * 2026-08-14 创建），换名字只会把文档拆成两份。分发渠道 = GitHub Release 的 .tgz。
  *
- * 仓库是私有的，所以 API 与资产下载都带 token：先看 GITHUB_TOKEN / GH_TOKEN，
- * 再退到 ~/.dsh/.credentials.yaml 的 refs.GITHUB_TOKEN（与 fetch-engine.mjs 同源）。
+ * 仓库已公开（2026-11-18 起），无需 token；有 GITHUB_TOKEN / GH_TOKEN 或
+ * ~/.dsh/.credentials.yaml 的 refs.GITHUB_TOKEN 时会带上（匿名限流时更稳，与 fetch-engine.mjs 同源）。
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const REPO = 'qzhengpyuan/dsh-analytics'
+const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const pkg = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
+function repoFromPackage() {
+  const url = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url
+  const match = url && /github\.com[/:]([^/]+\/[^/.#]+)/.exec(url)
+  return match ? match[1] : null
+}
+const REPO = repoFromPackage()
+if (!REPO) throw new Error('package.json 缺少 repository（github.com/owner/repo），无法定位 Release')
 const argv = process.argv.slice(2)
 const APPLY = argv.includes('--apply')
 const offlineIndex = argv.indexOf('--offline')
-const offline = offlineIndex >= 0 ? argv[offlineIndex + 1] : null
+let offline = null
+if (offlineIndex >= 0) {
+  const value = argv[offlineIndex + 1]
+  if (!value || value.startsWith('--')) {
+    console.error('--offline needs a value')
+    process.exit(1)
+  }
+  offline = value
+}
 // `--offline <tgz>` takes a value, so that one positional must not be read as
 // the profile name. With no --offline there is nothing to skip (index 0 used to
 // be dropped unconditionally, which silently ignored `install.mjs web`).
@@ -68,8 +84,8 @@ async function api(path) {
   const response = await fetch(`https://api.github.com${path}`, { headers })
   if (response.status === 404) {
     throw new Error(auth
-      ? `GitHub 上取不到 ${path}：仓库私有或 token 没有访问权（检查 refs.GITHUB_TOKEN）`
-      : `GitHub 上取不到 ${path}：仓库是私有的，需要 GITHUB_TOKEN（或 ~/.dsh/.credentials.yaml 的 refs.GITHUB_TOKEN）`)
+      ? `GitHub 上取不到 ${path}：检查 token 是否有该仓库/Release 的访问权（refs.GITHUB_TOKEN）`
+      : `GitHub 上取不到 ${path}：仓库或 Release 不存在，或匿名请求被限流（可设 GITHUB_TOKEN 或 ~/.dsh/.credentials.yaml 的 refs.GITHUB_TOKEN）`)
   }
   if (!response.ok) throw new Error(`GitHub API ${path} 返回 ${response.status}`)
   return response.json()

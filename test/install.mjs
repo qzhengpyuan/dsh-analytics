@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { pickTarball } from '../scripts/install.mjs'
+import { engineStagingEntries, stageEngine } from '../scripts/pack.mjs'
 
 let passed = 0
 let failed = 0
@@ -35,6 +41,40 @@ check('pre-0.32 plain tarballs are still accepted anywhere', () => {
 
 check('an arm build does not pass for an x64 machine', () => {
   assert.throws(() => pickTarball([asset('dsh-analytics-pspp-0.33.1-linux-arm64.tgz')], 'linux', 'x64'), /只有 linux-arm64/)
+})
+
+const installScript = fileURLToPath(new URL('../scripts/install.mjs', import.meta.url))
+
+for (const args of [['--offline', '--apply'], ['--offline']]) {
+  check(`--offline without a value is rejected: ${args.join(' ')}`, () => {
+    const result = spawnSync(process.execPath, [installScript, ...args], { encoding: 'utf8' })
+    assert.notEqual(result.status, 0)
+    assert.match(`${result.stdout}${result.stderr}`, /--offline needs a value/)
+  })
+}
+
+check('engine staging copies only this platform engine, never README or other platforms', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dsh-analytics-engine-test-'))
+  try {
+    const engineRoot = join(base, 'engine')
+    const stagingRoot = join(base, 'staging')
+    mkdirSync(join(engineRoot, 'linux-x64', 'bin'), { recursive: true })
+    mkdirSync(join(engineRoot, 'win32-x64'), { recursive: true })
+    writeFileSync(join(engineRoot, 'linux-x64', 'bin', 'pspp'), 'linux-binary')
+    writeFileSync(join(engineRoot, 'win32-x64', 'pspp.exe'), 'windows-binary')
+    writeFileSync(join(engineRoot, 'README.md'), '# engines')
+
+    assert.deepEqual(engineStagingEntries(engineRoot, 'linux-x64'), ['linux-x64'])
+    mkdirSync(stagingRoot, { recursive: true })
+    stageEngine(engineRoot, stagingRoot, 'linux-x64')
+
+    assert.deepEqual(readdirSync(join(stagingRoot, 'engine')), ['linux-x64'])
+    assert.ok(existsSync(join(stagingRoot, 'engine', 'linux-x64', 'bin', 'pspp')))
+    assert.ok(!existsSync(join(stagingRoot, 'engine', 'README.md')))
+    assert.ok(!existsSync(join(stagingRoot, 'engine', 'win32-x64')))
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
 })
 
 console.log(`${passed} passed, ${failed} failed`)

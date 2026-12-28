@@ -2,7 +2,7 @@
   "name": "dsh-analytics-pspp",
   "version": "1.2.3",
   "private": false,
-  "description": "dsh-analytics: AI-assisted statistics workbench for DeepSeek Harness, built on a bundled GNU PSPP engine with an SPSS-style interface — data editor, syntax editor, output viewer, charts, agent tools, and multi-format import (.sav/.por/.xlsx/.ods/.dta/.csv).",
+  "description": "dsh-analytics-pspp: AI-assisted statistics workbench for DeepSeek Harness, built on a bundled GNU PSPP engine with an SPSS-style interface — data editor, syntax editor, output viewer, charts, agent tools, and multi-format import (.sav/.por/.xlsx/.ods/.dta/.csv).",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -17,6 +17,7 @@
     "tools-entry.js",
     "client.js",
     "lib",
+    "scripts",
     "locale",
     "icon.svg",
     "cordis.patch.yml",
@@ -50,8 +51,8 @@
     "pack": "node scripts/pack.mjs --with-engine",
     "engine:fetch": "node scripts/fetch-engine.mjs",
     "pack:portable": "node scripts/pack.mjs",
-    "doctor": "npx --yes dsh-plugin-toolkit@latest doctor .",
-    "verify:pack": "npx --yes dsh-plugin-toolkit@latest verify . --no-mount"
+    "doctor": "npx --yes dsh-plugin-toolkit@0.20.3 doctor .",
+    "verify:pack": "npx --yes dsh-plugin-toolkit@0.20.3 verify . --no-mount"
   },
   "repository": {
     "type": "git",
