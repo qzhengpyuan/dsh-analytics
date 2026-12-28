@@ -2032,8 +2032,11 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
     exportedFiles.push(blob)
     return 'blob:stub'
   }
+  const downloads = []
   const realClick = window.HTMLAnchorElement.prototype.click
-  window.HTMLAnchorElement.prototype.click = function noop() {}
+  window.HTMLAnchorElement.prototype.click = function noop() {
+    downloads.push({ name: this.download })
+  }
   const fileMenu = [...pollHost.querySelectorAll('.ap-menu-button')].find((node) => node.textContent === '文件')
   await act(async () => {
     fileMenu.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
@@ -2049,6 +2052,9 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   globalThis.URL = realGlobalUrl
   window.HTMLAnchorElement.prototype.click = realClick
   assert.equal(exportedFiles.length, 1, 'the export produced one file')
+  assert.equal(downloads.length, 1, 'the export clicked one download link')
+  assert.equal(downloads[0].name, 'pspp-output.html', 'the export keeps its file name')
+  assert.equal(exportedFiles[0].type, 'text/html;charset=utf-8', 'the export keeps its html content type')
   const exportedHtml = await exportedFiles[0].text()
   assert.match(exportedHtml, /<table[^>]*class="[^"]*ap-tbl-grid/, 'the exported table carries the preset class')
   assert.match(exportedHtml, /table\.ap-tbl-grid/, 'the exported stylesheet defines the preset')
@@ -2459,6 +2465,8 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   assert.ok(chip, 'a truncated dataset gets a chip in the status bar')
   assert.match(chip.textContent, /截断显示 200000 例/, 'the chip says how many cases are on screen')
   assert.match(chip.title, /分析、保存与导出仍在完整数据上跑/, 'and that the analysis used everything')
+  assert.match(chip.title, /设置 → 选项… 可改/, 'the chip points at the menu item that exists')
+  assert.equal(chip.title.includes('统计分析'), false, 'the removed settings page is not named')
   await act(async () => { cutRoot.unmount() })
   console.log('ok  a truncated dataset says so in the status bar')
 }
@@ -4288,6 +4296,14 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
     assert.match(english, /^A − B: not estimable \(/, `a composed note translates whole: ${english}`)
     assert.doesNotMatch(english, /[\u4e00-\u9fff]/, `no Chinese is left in the composed note: ${english}`)
     assert.equal(hooks.tr(note), english, 'the note translates the same way twice')
+    // Same rule as the host lib/i18n.js: the crash paragraph's exit-code capture
+    // is our own text and must be translated too.
+    const crash = '引擎崩溃（退出码 139）：这是 PSPP 引擎自身的缺陷，不是你的数据或语法问题；引擎报告的原因：segmentation violation。请换一种做法再试（去掉触发它的那条统计量，或改用另一个过程），并把这条消息反馈给插件维护者'
+    assert.equal(
+      hooks.tr(crash),
+      'The engine crashed(exit code 139): this is a defect in PSPP itself, not in your data or syntax. What the engine reported: segmentation violation. Try a different approach (drop the statistic that triggers it, or use another procedure) and report this message to the plugin maintainer',
+      'the crash paragraph translates its exit-code capture as well as the sentence',
+    )
     hooks.setDictionary(null)
     console.log('ok  a note composed around a value translates both halves')
   }
@@ -5335,11 +5351,40 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   assert.equal(intervalSets, 1, 'the poll timer is set once')
   assert.equal(intervalClears, 0, 're-renders do not reset the poll timer')
 
+  // The shared first-page reload clears the grid selection only where the
+  // caller asked for it: deleting a case clears it, inserting one keeps it.
+  const dataViewTab = [...uiHost.querySelectorAll('.ap-view-tab')].find((node) => node.textContent === '数据视图')
+  await act(async () => {
+    dataViewTab.click()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  const selectFirstCell = async () => {
+    const cell = uiHost.querySelector('.ap-grid td[data-row="0"]')
+    assert.ok(cell, 'the data sheet offers a cell')
+    await act(async () => {
+      cell.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    assert.ok(uiHost.querySelector('.ap-grid td.ap-sel'), 'clicking a cell selects it')
+  }
+  await selectFirstCell()
+  pop = await openMenu('数据')
+  await clickExact(pop, '删除个案')
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)) })
+  const selectionClearedOnDelete = uiHost.querySelector('.ap-grid td.ap-sel') === null
+  await selectFirstCell()
+  pop = await openMenu('数据')
+  await clickExact(pop, '插入个案')
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)) })
+  const selectionKeptOnInsert = uiHost.querySelector('.ap-grid td.ap-sel') !== null
+
   await act(async () => { uiRoot.unmount() })
   uiHost.remove()
   window.setInterval = realSetInterval
   window.clearInterval = realClearInterval
   window.localStorage.removeItem('ap.colWidths')
+  assert.equal(selectionClearedOnDelete, true, 'deleting a case reloads the first page and clears the selection')
+  assert.equal(selectionKeptOnInsert, true, 'inserting a case reloads the first page and keeps the selection')
   console.log('ok  UI fixes: browser props, column widths, mr panel, filter dialog, search, modal a11y, busy, update, close, notify')
 }
 
@@ -5422,6 +5467,10 @@ assert.doesNotMatch(clientSource, /window\.setTimeout\(\(\) => setToast\(null\),
 assert.doesNotMatch(clientSource, /FILTER BY OFF/, 'the UI never suggests FILTER BY OFF, which the host reads as a variable named OFF')
 
 const enStrings = JSON.parse(readFileSync(join(root, 'locale/en.json'), 'utf8')).strings
+const oldTruncatedNotice = '数据视图按「数据视图最多载入个案数」只载入了前 {0} 例（设置 → 统计分析 可改）。分析、保存与导出仍在完整数据上跑。'
+const newTruncatedNotice = '数据视图按「数据视图最多载入个案数」只载入了前 {0} 例（设置 → 选项… 可改）。分析、保存与导出仍在完整数据上跑。'
+assert.equal(typeof enStrings[oldTruncatedNotice], 'undefined', 'the stale settings-page notice is gone from the dictionary')
+assert.match(enStrings[newTruncatedNotice], /Settings → Options…/, 'the english notice names the real menu item')
 for (const key of ['操作', '运行中…', '让 agent 跑', '查找过程（按菜单路径搜索）', '右键', '表标题', '控制图', '筛选个案', '搜索变量']) {
   assert.equal(typeof enStrings[key], 'string', 'the english dictionary has: ' + key)
 }

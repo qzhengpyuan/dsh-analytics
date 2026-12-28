@@ -64,7 +64,8 @@ async function main() {
       // Windows resolves a leading slash onto the current drive, so compare against
       // the resolved path instead of a POSIX literal.
       assert.ok(error.message.includes(resolve('/etc/passwd')), `the message names the path (${error.message})`)
-      assert.match(error.message, /设置/, 'the message says where to fix it')
+      assert.match(error.message, /设置 → 选项… → 允许的目录/, 'the message names the menu item that exists')
+      assert.doesNotMatch(error.message, /统计分析/, 'the removed settings page is not where the fix is')
       return true
     })
   })

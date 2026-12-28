@@ -26,7 +26,11 @@ window.__ModuleLoader__.load({
     const TR_CACHE = new Map()
     // Templates whose capture is one of our own sentences, not user data: a
     // variable called 保存 must not turn into "Save" in the English panel.
-    const RECURSIVE_TEMPLATES = new Set(['{0}：不可估（{1}）'])
+    // 与宿主 lib/i18n.js 的 RECURSIVE_TEMPLATES 保持一致（client 不能 import 宿主模块）。
+    const RECURSIVE_TEMPLATES = new Set([
+      '{0}：不可估（{1}）',
+      '引擎崩溃{0}：这是 PSPP 引擎自身的缺陷，不是你的数据或语法问题；引擎报告的原因：{1}。请换一种做法再试（去掉触发它的那条统计量，或改用另一个过程），并把这条消息反馈给插件维护者',
+    ])
     // Help → 快捷键一览. Only what the panel really binds: a help page that lists
     // keys nobody implemented is worse than none.
     /**
@@ -5522,12 +5526,10 @@ function normalizeChoices(list) {
       const [editing, setEditing] = useState(null) // {row, column, value}
       const rowHeight = rowHeightProp
       const [window_, setWindow] = useState({ start: 0, end: 60 })
-      const [scrollTop, setScrollTop] = useState(0)
       const containerHeight = wrapRef.current?.clientHeight ?? 480
 
       const onScroll = (event) => {
         const top = event.currentTarget.scrollTop
-        setScrollTop(top)
         const start = Math.max(0, Math.floor(top / rowHeight) - 8)
         const visible = Math.ceil((event.currentTarget.clientHeight || containerHeight) / rowHeight) + 16
         setWindow({ start, end: start + visible })
@@ -7857,7 +7859,7 @@ function normalizeChoices(list) {
       const [conflict, setConflict] = useState(null)
       // Column widths live here so the data grid and the variable view's
       // "列" column edit the same numbers (localStorage remembers them).
-      const [rowHeight, setRowHeight] = useState(() => {
+      const [rowHeight] = useState(() => {
         const stored = Number(localStorage.getItem('ap.rowHeight'))
         return Number.isFinite(stored) && stored >= 16 && stored <= 48 ? stored : 22
       })
@@ -8087,6 +8089,14 @@ function normalizeChoices(list) {
         return value.page
       }, [sessionId])
 
+      const reloadFirstPage = useCallback(async ({ clearSelection = false, guard } = {}) => {
+        const page = await loadRows(0, 500)
+        if (guard && !guard()) return
+        setRows(page.rows)
+        setTotal(page.total)
+        if (clearSelection) setSelected(null)
+      }, [loadRows])
+
       /**
        * 打开内置示例数据。`replace` 为真时才允许换掉已经打开的数据集 ——
        * 宿主半的 `openSample()` 同样默认拒绝，这里只是先问再传。
@@ -8096,10 +8106,7 @@ function normalizeChoices(list) {
         try {
           const value = await api('api/sample', { sessionId, replace: replace === true })
           setSt(stateOf(value))
-          const page = await loadRows(0, 500)
-          setRows(page.rows)
-          setTotal(page.total)
-          setSelected(null)
+          await reloadFirstPage({ clearSelection: true })
           setView('output')
           const result = value?.result ?? {}
           notify(tr('已打开示例数据：{0} 例、{1} 个变量，跑了 {2} 张表', String(result.cases ?? ''), String(result.variables ?? ''), String(result.tables ?? '')))
@@ -8108,7 +8115,7 @@ function normalizeChoices(list) {
         } finally {
           setBusy(false)
         }
-      }, [sessionId, loadRows, setSt, setRows, setTotal, setSelected, setView, notify])
+      }, [sessionId, reloadFirstPage, setSt, setView, notify])
 
       // Right-click target of the data sheet. The menu is plain DOM because it
       // has to land at the pointer, outside the table's own layout.
@@ -8142,14 +8149,12 @@ function normalizeChoices(list) {
         if (action === 'insertCase') return run3(tr('已在第 {0} 行插入个案', row + 1), async () => {
           const value = await api('api/case', { sessionId, action: 'insert', row })
           setSt(stateOf(value))
-          const page = await loadRows(0, 500)
-          setRows(page.rows); setTotal(page.total)
+          await reloadFirstPage()
         })
         if (action === 'deleteCase') return run3(tr('已删除第 {0} 行', row + 1), async () => {
           const value = await api('api/case', { sessionId, action: 'delete', row })
           setSt(stateOf(value))
-          const page = await loadRows(0, 500)
-          setRows(page.rows); setTotal(page.total)
+          await reloadFirstPage()
         })
         if (action === 'copy') {
           return run3('已复制到剪贴板', async () => {
@@ -8161,8 +8166,7 @@ function normalizeChoices(list) {
           return run3('已清空', async () => {
             const value = await api('api/cell', { sessionId, row, variable, value: '' })
             setSt(stateOf(value))
-            const page = await loadRows(0, 500)
-            setRows(page.rows); setTotal(page.total)
+            await reloadFirstPage()
           })
         }
         if (action === 'missing') {
@@ -8170,8 +8174,7 @@ function normalizeChoices(list) {
           return run3('已设为系统缺失值', async () => {
             const value = await api('api/cell', { sessionId, row, variable, value: 'SYSMIS' })
             setSt(stateOf(value))
-            const page = await loadRows(0, 500)
-            setRows(page.rows); setTotal(page.total)
+            await reloadFirstPage()
           })
         }
         if (action === 'sortAsc' || action === 'sortDesc') {
@@ -8179,8 +8182,7 @@ function normalizeChoices(list) {
           return run3(action === 'sortAsc' ? tr('已按 {0} 升序排序', variable) : tr('已按 {0} 降序排序', variable), async () => {
             const value = await api('api/sort', { sessionId, keys: [{ name: variable, order: action === 'sortAsc' ? 'a' : 'd' }] })
             setSt(stateOf(value))
-            const page = await loadRows(0, 500)
-            setRows(page.rows); setTotal(page.total)
+            await reloadFirstPage()
           })
         }
         if (action === 'jump') return setDialog({ kind: 'goto' })
@@ -8233,19 +8235,14 @@ function normalizeChoices(list) {
               || (before?.dataset?.sourcePath ?? null) !== (fresh.dataset?.sourcePath ?? null)
               || (before?.dataset?.variables ?? []).length !== (fresh.dataset?.variables ?? []).length
               || (next?.dataset?.vars ?? null) !== (previous?.dataset?.vars ?? null)
-            if (dataMoved) {
-              const page = await loadRows(0, 500)
-              if (stopped) return
-              setRows(page.rows)
-              setTotal(page.total)
-            }
+            if (dataMoved) await reloadFirstPage({ guard: () => !stopped })
           } catch {
             /* transient: the next tick retries */
           }
         }
         const timer = window.setInterval(tick, 3000)
         return () => { stopped = true; window.clearInterval(timer) }
-      }, [visible, sessionId, loadRows, stateUrl, signalUrl, notify])
+      }, [visible, sessionId, reloadFirstPage, stateUrl, signalUrl, notify])
 
 
       useEffect(() => {
@@ -8270,8 +8267,8 @@ function normalizeChoices(list) {
       useEffect(() => {
         if (!st?.dataset) { setRows([]); setTotal(0); return }
         setTotal(st.dataset.caseCount)
-        loadRows(0, 500).then((page) => { setRows(page.rows); setTotal(page.total) }).catch((error) => notify(error.message))
-      }, [st?.dataset?.sourcePath, st?.dataset?.caseCount, loadRows])
+        reloadFirstPage().catch((error) => notify(error.message))
+      }, [st?.dataset?.sourcePath, st?.dataset?.caseCount, reloadFirstPage])
 
       // Two fast scrolls used to append the same page twice.
       const loadMoreBusy = useRef(false)
@@ -8317,10 +8314,7 @@ function normalizeChoices(list) {
           if (items.length > 0) setView('output')
           else if (persist) {
             setView('data')
-            const page = await loadRows(0, 500)
-            setRows(page.rows)
-            setTotal(page.total)
-            setSelected(null)
+            await reloadFirstPage({ clearSelection: true })
           }
           const errors = (value.result.diagnostics ?? []).filter((entry) => entry.severity === 'error')
           const first = errors[0]
@@ -8337,7 +8331,7 @@ function normalizeChoices(list) {
           busyRef.current = false
           setBusy(false)
         }
-      }, [sessionId, loadRows, rememberRun])
+      }, [sessionId, reloadFirstPage, rememberRun])
 
       // Restructuring replaces the matrix on the host instead of running a
       // program, so it cannot go through run(): the reply carries counts, not
@@ -8348,10 +8342,7 @@ function normalizeChoices(list) {
           const value = await api('api/restructure', { sessionId, ...payload })
           setSt(stateOf(value))
           const result = value.result ?? {}
-          const page = await loadRows(0, 500)
-          setRows(page.rows)
-          setTotal(page.total)
-          setSelected(null)
+          await reloadFirstPage({ clearSelection: true })
           setView('data')
           const extra = result.duplicates ? tr('，重复的「标识+索引」保留了第一个，共 {0} 处', result.duplicates) : ''
           notify(tr('{0}完成：{1} 个个案、{2} 个变量{3}{4}', tr(title ?? '重构'), result.cases ?? 0, result.variables ?? 0, result.created ? tr('（新增 {0} 列）', result.created) : '', extra))
@@ -8361,7 +8352,7 @@ function normalizeChoices(list) {
         } finally {
           setBusy(false)
         }
-      }, [sessionId, loadRows])
+      }, [sessionId, reloadFirstPage])
 
       // MVA 与 RMV 都由宿主从当前数据集算，不经过语法；两者共用一条路由，
       // 用 mode 区分。替换是改数据的操作，完成后必须把数据视图重画一次。
@@ -8413,10 +8404,7 @@ function normalizeChoices(list) {
           setSt(stateOf(value))
           const result = value.result ?? {}
           if (payload.mode === 'replace') {
-            const page = await loadRows(0, 500)
-            setRows(page.rows)
-            setTotal(page.total)
-            setSelected(null)
+            await reloadFirstPage({ clearSelection: true })
             setView('data')
             const names = (result.variables ?? []).join('、')
             notify(result.filled > 0
@@ -8431,7 +8419,7 @@ function normalizeChoices(list) {
         } finally {
           setBusy(false)
         }
-      }, [sessionId, loadRows])
+      }, [sessionId, reloadFirstPage])
 
       // SPSS's 粘贴变量 pastes names into a dialog box; our dialogs take clicks,
       // so the same clipboard is read as a list of names and the variable view
@@ -8829,17 +8817,14 @@ function normalizeChoices(list) {
         try {
           const value = await api('api/flip', { sessionId, force: force === true })
           setSt(stateOf(value))
-          const page = await loadRows(0, 500)
-          setRows(page.rows)
-          setTotal(page.total)
-          setSelected(null)
+          await reloadFirstPage({ clearSelection: true })
           notify('已转置')
         } catch (error) {
           notify(error.message)
         } finally {
           setBusy(false)
         }
-      }, [sessionId, loadRows])
+      }, [sessionId, reloadFirstPage])
 
       const runChart = useCallback(async (chart) => {
         setBusy(true)
@@ -8889,10 +8874,7 @@ function normalizeChoices(list) {
         try {
           const value = await api('api/history', { sessionId, action })
           setSt(stateOf(value))
-          const page = await loadRows(0, 500)
-          setRows(page.rows)
-          setTotal(page.total)
-          setSelected(null)
+          await reloadFirstPage({ clearSelection: true })
           const verb = action === 'redo' ? tr('已重做') : tr('已撤销')
           const what = value.result?.label ?? ''
           notify(what === '' ? verb : tr('{0}：{1}', verb, what))
@@ -8901,7 +8883,7 @@ function normalizeChoices(list) {
         } finally {
           setBusy(false)
         }
-      }, [sessionId, loadRows])
+      }, [sessionId, reloadFirstPage])
 
       // Ctrl+Z / Ctrl+Y work anywhere in the panel, like SPSS; inside a cell
       // editor the native text undo keeps priority.
@@ -9352,15 +9334,7 @@ function normalizeChoices(list) {
           parts.push(`<hr><p class="ap-export-note"><b>${tr('数据来源：')}</b><br>` + lines.join('<br>') + '</p>')
           parts.push(`<p class="ap-export-note">${tr('（由 dsh-analytics-pspp 生成，引擎 GNU PSPP；改动数据后请重新运行分析。）')}</p>`)
         }
-        const blob = new Blob([parts.join('\n')], { type: 'text/html;charset=utf-8' })
-        const url = URL.createObjectURL(blob)
-        const anchor = document.createElement('a')
-        anchor.href = url
-        anchor.download = 'pspp-output.html'
-        document.body.appendChild(anchor)
-        anchor.click()
-        anchor.remove()
-        window.setTimeout(() => URL.revokeObjectURL(url), 3000)
+        saveTextFile('pspp-output.html', parts.join('\n'), 'text/html;charset=utf-8')
         notify('已导出 pspp-output.html')
       }, [st, notify, tableStyle])
 
@@ -9516,18 +9490,13 @@ function normalizeChoices(list) {
             { label: '插入个案', action: async () => {
               const value = await api('api/case', { sessionId, action: 'append', values: {} })
               setSt(stateOf(value))
-              const page = await loadRows(0, 500)
-              setRows(page.rows)
-              setTotal(page.total)
+              await reloadFirstPage()
             } },
             { label: '删除个案', action: async () => {
               if (!selected) { notify('先在数据视图里选中一个单元格'); return }
               const value = await api('api/case', { sessionId, action: 'delete', row: selected.row })
               setSt(stateOf(value))
-              const page = await loadRows(0, 500)
-              setRows(page.rows)
-              setTotal(page.total)
-              setSelected(null)
+              await reloadFirstPage({ clearSelection: true })
             } },
             { label: '转置', action: async () => {
               const strings = (st?.dataset?.variables ?? []).filter((variable) => variable.type === 'string').map((variable) => variable.name)
@@ -10335,7 +10304,7 @@ function normalizeChoices(list) {
           clipped
             ? h('span', {
               className: 'ap-chip',
-              title: tr('数据视图按「数据视图最多载入个案数」只载入了前 {0} 例（设置 → 统计分析 可改）。分析、保存与导出仍在完整数据上跑。', st.dataset.caseCount),
+              title: tr('数据视图按「数据视图最多载入个案数」只载入了前 {0} 例（设置 → 选项… 可改）。分析、保存与导出仍在完整数据上跑。', st.dataset.caseCount),
             }, tr('截断显示 {0} 例', st.dataset.caseCount))
             : null,
           sessionChips.length > 0
@@ -10954,9 +10923,7 @@ function normalizeChoices(list) {
               try {
                 const value = await api('api/replace', { sessionId, find: spec.find, replace: spec.replace, options: spec })
                 setSt(stateOf(value))
-                const page = await loadRows(0, 500)
-                setRows(page.rows)
-                setTotal(page.total)
+                await reloadFirstPage()
                 setDialog(null)
                 notify(value.result.replaced > 0 ? tr('已替换 {0} 处', value.result.replaced) : '没有可替换的内容')
               } catch (error) {
@@ -10998,9 +10965,7 @@ function normalizeChoices(list) {
               try {
                 const value = await api('api/merge', { sessionId, kind: dialog.mode, path: spec.path, by: spec.by })
                 setSt(stateOf(value))
-                const page = await loadRows(0, 500)
-                setRows(page.rows)
-                setTotal(page.total)
+                await reloadFirstPage()
                 setDialog(null)
                 notify(dialog.mode === 'match' ? '已按关键变量合并' : '已添加个案')
               } catch (error) {
