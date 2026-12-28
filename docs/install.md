@@ -31,7 +31,7 @@ npm pack dsh-analytics-pspp@<版本> --registry=https://registry.npmjs.org
 每个版本都按平台挂 `dsh-analytics-pspp-<版本>-<平台>.tgz`（如 `-linux-x64`、`-win32-x64`，各自带对应平台的引擎；压缩后约 10–23 MB，本轮实测 `linux-x64` 为 10.6 MB）；0.49.0 之前叫 `dsh-analytics-<版本>-<平台>.tgz`，0.31.5 及更早只有一个不带平台后缀的 `dsh-analytics-<版本>.tgz`：
 
 ```bash
-# 1. 下载：到 releases/latest 页拿 dsh-analytics-pspp-<版本>-<平台>.tgz
+# 1. 下载：到 Releases 页拿 dsh-analytics-pspp-<版本>-<平台>.tgz（插件 Release 是 v<版本>，别选 engine-v*）
 curl -L -O https://github.com/qzhengpyuan/dsh-analytics/releases/download/v<版本>/dsh-analytics-pspp-<版本>-linux-x64.tgz
 
 # 2. 装进目标 profile（<profile> = web / desktop …）
@@ -52,7 +52,7 @@ dsh plugin --profile <profile> add file:$PWD/dsh-analytics-pspp-<版本>-linux-x
 
 ## 安装（一条命令，0.27.0 起）
 
-Release 现在同时挂平台 tarball 与 `SHA256SUMS`（脚本会挑当前平台的包，没有就退到唯一那个）。仓库里的安装脚本把「下载 → 校验 → 装包 → 登记 bundle」串起来：
+Release 现在同时挂平台 tarball 与 `SHA256SUMS`（脚本按当前平台挑包，也兼容旧命名 `dsh-analytics-<版本>[-<平台>].tgz`，包括 0.49.0 前的平台包和 0.31.5 及更早的无平台后缀通用包；没有当前平台的包就报错，不会拿别的平台或 `-portable.tgz` 顶替）。仓库里的安装脚本把「下载 → 校验 → 存缓存 → 装包 → 登记 bundle」串起来：
 
 ```bash
 git clone https://github.com/qzhengpyuan/dsh-analytics.git && cd dsh-analytics
@@ -64,11 +64,12 @@ node scripts/install.mjs --offline /path/to/dsh-analytics-pspp-<版本>-linux-x6
 
 要点：
 
-- **token（可选）**：仓库 2026-11-18 起已公开，匿名即可下载；脚本仍按 `GITHUB_TOKEN` / `GH_TOKEN` → `~/.dsh/.credentials.yaml` 的 `refs.GITHUB_TOKEN` 顺序找，找到就带上（匿名限流时更稳），找不到也照常下载。
+- **缓存**：下载（或 `--offline` 传入）的 tarball 会存到 `$DSH_HOME/analytics/install-cache/<文件名>`（`$DSH_HOME` 未设时为 `~/.dsh`），profile 的 `package.json` / `pnpm-lock.yaml` 引用的是这份缓存，脚本退出后仍可重新解析；临时下载目录会自动清理，干跑也会保留缓存文件。
+- **token（可选）**：仓库 2026-11-18 起已公开，匿名即可下载；脚本仍按 `GITHUB_TOKEN` / `GH_TOKEN` → `$DSH_HOME/.credentials.yaml`（默认 `~/.dsh/.credentials.yaml`）的 `refs.GITHUB_TOKEN` 顺序找，找到就带上（匿名限流时更稳），找不到也照常下载。
 - **profile 名**：不写就用唯一的那个；机器上有多个 profile 时脚本会报错并列出名字（以前写死 `web`，在只有 `desktop` 的机器上会装进不存在的 profile）。
 - **代理**：Node 的 `fetch` 默认不读代理变量，走代理要 `NODE_USE_ENV_PROXY=1 https_proxy=… node scripts/install.mjs`。
-- **按最新发布取版本号**：脚本读 `releases/latest` 的 tag，不写死版本；`SHA256SUMS` 里有这个资产就比对，没有就打印校验和并提示「未能自动比对」（0.27.0 起的发布都有）。
-- **改 profile 前先备份**：往 `~/.dsh/profiles/<profile>/package.json` 的 `dsh.profile.bundles` 里加 `dsh-analytics-pspp` 之前，会先写一份 `package.json.before-dsh-analytics-pspp`。
+- **按插件 Release 取版本号**：脚本读取 `releases` 列表（跟随 `Link` 分页，最多 10 页）并按 tag（`v<主>.<次>.<修>` semver）与存在插件 tarball 资产筛选最新插件 Release，跳过 `engine-v*`、草稿/预发布、无插件资产或只有 `-portable.tgz` 的 Release；API 请求 15 秒、资产下载 120 秒超时，403/限流错误会带上状态、原因与限流提示。`SHA256SUMS` 里有这个资产就比对，没有就打印校验和并提示「未能自动比对」（0.27.0 起的发布都有）。
+- **改 profile 前先备份**：往 `$DSH_HOME/profiles/<profile>/package.json`（默认 `~/.dsh/profiles/<profile>/package.json`）的 `dsh.profile.bundles` 里加 `dsh-analytics-pspp` 之前，会先写一份 `package.json.before-dsh-analytics-pspp`。
 - 装完仍要**停→启一次插件**（设置 → 插件 → dsh-analytics-pspp）让宿主半换到新代码；面板里已打开的数据集会清空。
 
 ## 安装（目录直装，已验证）
@@ -101,7 +102,7 @@ npm run pack:portable   # → dsh-analytics-pspp-<版本>-portable.tgz（不含�
 ```
 
 - **自带引擎版**：解包即用，只带当前构建平台的引擎（`engine/<平台>/`），不能跨平台；`linux-x64` 实测压缩 10.6 MB、解包 26.2 MB。其它平台由 CI 各自打包（压缩后约 9–23 MB，见 Releases）。
-- **通用版**：不含引擎；装完在插件目录跑一次 `npm run engine:fetch` 取回本机平台的 `engine-<平台>.tgz`（各平台约 9–23 MB，见 Releases）。仓库已公开，匿名即可；有 `GITHUB_TOKEN` 或 `~/.dsh/.credentials.yaml` 里的 `refs.GITHUB_TOKEN` 时脚本会自动带上。
+- **通用版**：不含引擎；装完在插件目录跑一次 `npm run engine:fetch` 取回本机平台的 `engine-<平台>.tgz`（各平台约 9–23 MB，见 Releases）。仓库已公开，匿名即可；有 `GITHUB_TOKEN` 或 `$DSH_HOME/.credentials.yaml`（默认 `~/.dsh/.credentials.yaml`）里的 `refs.GITHUB_TOKEN` 时脚本会自动带上。
 
 安装（两种包一样，用一个空目录当宿主）：
 
@@ -196,7 +197,7 @@ node scripts/fetch-engine.mjs --platform darwin-arm64   # 指定平台
 node scripts/fetch-engine.mjs --tag engine-v1 --force   # 默认 tag 就是 engine-v1；换引擎基线时改成 engine-v2 之类
 ```
 
-脚本按 `engine-v*` tag 找到 Release、下载 `engine-<platform>.tgz`、先解到临时目录验证 `bin/pspp` 存在再替换 `engine/<platform>/` —— 下载失败不会把现有引擎删掉。仓库已公开，匿名即可；有环境变量 `GITHUB_TOKEN`，或 `~/.dsh/.credentials.yaml` 的 `refs.GITHUB_TOKEN` 时脚本会自动带上（匿名限流时更稳）。
+脚本按 `engine-v*` tag 找到 Release、下载 `engine-<platform>.tgz`、先解到临时目录验证 `bin/pspp` 存在再替换 `engine/<platform>/` —— 下载失败不会把现有引擎删掉。仓库已公开，匿名即可；有环境变量 `GITHUB_TOKEN`，或 `$DSH_HOME/.credentials.yaml`（默认 `~/.dsh/.credentials.yaml`）的 `refs.GITHUB_TOKEN` 时脚本会自动带上（匿名限流时更稳）。
 
 手动安装等价于：把 `engine-<platform>.tgz` 解到插件目录，使 `engine/<platform>-<arch>/` 存在，`lib/engine.js` 按 `process.platform-process.arch` 自动选中。
 

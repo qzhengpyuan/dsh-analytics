@@ -127,6 +127,42 @@ jobs:
         if: matrix.node == 24
         run: npx --yes dsh-plugin-toolkit@0.20.3 verify . --no-mount
 
+  # install.mjs and pack.mjs invoke .cmd shims on Windows; only a real Windows
+  # runner can prove the cmd.exe quoting, PATH/PATHEXT resolution and the
+  # windowsVerbatimArguments hand-off. The smoke pack drives the real npm.cmd.
+  windows-scripts:
+    name: install / update / pack (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in scripts/*.mjs lib/update.js test/install.mjs test/update.mjs test/stage.mjs; do
+            node --check "$file"
+          done
+
+      - name: install / update / stage tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node test/install.mjs
+          node test/update.mjs
+          node test/stage.mjs
+
+      - name: pack smoke (npm.cmd through the command wrapper)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/pack.mjs
+          ls dsh-analytics-pspp-*-portable.tgz
+          rm dsh-analytics-pspp-*-portable.tgz
+
   # The only job that renders the panel in a real browser. jsdom cannot see a
   # menu popup hanging off a 480px sidebar, and an SVG attribute React only
   # warns about is not an exception there either — both were shipped broken for

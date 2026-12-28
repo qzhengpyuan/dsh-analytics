@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-import { compare, createUpdateCheck, repoFromPackageJson } from '../lib/update.js'
+import { compare, createUpdateCheck, pickPluginRelease, repoFromPackageJson } from '../lib/update.js'
+import { pickPluginRelease as installPickPluginRelease } from '../scripts/install.mjs'
+
+const pluginRelease = (tag, extra = {}) => ({
+  tag_name: tag,
+  assets: [{ name: `dsh-analytics-pspp-${tag.replace(/^v/, '')}-linux-x64.tgz` }],
+  ...extra,
+})
+const releaseList = (...releases) => ({ ok: true, status: 200, json: async () => releases })
 
 let checks = 0
 let failures = 0
@@ -35,7 +43,7 @@ await check('a newer tag is reported with its url and notes', async () => {
       return {
         ok: true,
         status: 200,
-        json: async () => ({ tag_name: 'v0.57.0', html_url: 'https://example/release', published_at: '2026-11-22T00:00:00Z', body: 'notes here' }),
+        json: async () => [pluginRelease('v0.57.0', { html_url: 'https://example/release', published_at: '2026-11-22T00:00:00Z', body: 'notes here' })],
       }
     },
     now: () => 1000,
@@ -49,7 +57,92 @@ await check('a newer tag is reported with its url and notes', async () => {
   assert.equal(asked[0][1], 'dsh-analytics', 'the request identifies itself')
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const repo = /github\.com[/:]([^/]+\/[^/.#]+)/.exec(pkg.repository.url)[1]
-  assert.equal(asked[0][0], `https://api.github.com/repos/${repo}/releases/latest`, 'the releases endpoint comes from package.json repository')
+  assert.equal(asked[0][0], `https://api.github.com/repos/${repo}/releases?per_page=100`, 'the releases endpoint comes from package.json repository')
+})
+
+await check('engine-v releases and non-plugin tags are skipped when picking the latest plugin', async () => {
+  const check = createUpdateCheck({
+    fetchImpl: async () => releaseList(
+      { tag_name: 'engine-v2', assets: [{ name: 'engine-linux-x64.tgz' }] },
+      pluginRelease('v0.9.0'),
+      pluginRelease('v0.57.0', { html_url: 'https://example/plugin' }),
+      { tag_name: 'v9.9.9', assets: [{ name: 'engine-linux-x64.tgz' }] },
+      pluginRelease('v0.58.0', { draft: true }),
+      pluginRelease('v0.59.0', { prerelease: true }),
+    ),
+    now: () => 1,
+  })
+  const answer = await check('0.56.2')
+  assert.equal(answer.latest, '0.57.0')
+  assert.equal(answer.newer, true)
+  assert.match(answer.url, /example\/plugin/)
+})
+
+await check('a release list without any plugin release is an error, not up to date', async () => {
+  const check = createUpdateCheck({
+    fetchImpl: async () => releaseList({ tag_name: 'engine-v2', assets: [{ name: 'engine-linux-x64.tgz' }] }),
+    now: () => 1,
+  })
+  const answer = await check('0.56.2')
+  assert.equal(answer.latest, null)
+  assert.equal(answer.newer, false)
+  assert.match(answer.error, /插件/)
+})
+
+await check('portable-only releases are skipped, and install/update share the same picker', () => {
+  const fixtures = [
+    [
+      { tag_name: 'engine-v2', assets: [{ name: 'engine-linux-x64.tgz' }] },
+      { tag_name: 'v1.2.4', assets: [{ name: 'dsh-analytics-pspp-1.2.4-portable.tgz' }] },
+      pluginRelease('v1.2.3'),
+      pluginRelease('v0.9.0'),
+    ],
+    [
+      { tag_name: 'v1.2.4', assets: [{ name: 'dsh-analytics-pspp-1.2.4-portable.tgz' }] },
+      { tag_name: 'v1.2.3', assets: [{ name: 'dsh-analytics-1.2.3.tgz' }] },
+    ],
+    [
+      { tag_name: 'v0.33.1', assets: [{ name: 'dsh-analytics-0.33.1-win32-x64.tgz' }] },
+    ],
+    [
+      { tag_name: 'v1.2.5', assets: [{ name: 'dsh-analytics-pspp-1.2.5.tgz' }] },
+    ],
+    [{ tag_name: 'engine-v2', assets: [{ name: 'engine-linux-x64.tgz' }] }],
+  ]
+  for (const releases of fixtures) {
+    const fromUpdate = pickPluginRelease(releases)?.tag_name ?? null
+    const fromInstall = installPickPluginRelease(releases)?.tag_name ?? null
+    assert.equal(fromUpdate, fromInstall)
+  }
+  assert.equal(pickPluginRelease(fixtures[0]).tag_name, 'v1.2.3')
+  assert.equal(pickPluginRelease(fixtures[1]).tag_name, 'v1.2.3', 'the real dsh-analytics-<version>.tgz legacy naming is installable')
+  assert.equal(pickPluginRelease(fixtures[2]).tag_name, 'v0.33.1', 'pre-0.49 dsh-analytics-<version>-<platform>.tgz is recognized')
+  assert.equal(pickPluginRelease(fixtures[3]).tag_name, 'v1.2.5')
+  assert.equal(pickPluginRelease(fixtures[4]), null)
+})
+
+await check('release listing follows Link pagination until no next page', async () => {
+  const asked = []
+  const page2 = 'https://api.github.com/repos/qzhengpyuan/dsh-analytics/releases?per_page=100&page=2'
+  const check = createUpdateCheck({
+    fetchImpl: async (url) => {
+      asked.push(url)
+      if (url === page2) {
+        return { ok: true, status: 200, headers: new Headers(), json: async () => [pluginRelease('v1.2.3')] }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ link: `<${page2}>; rel="next"` }),
+        json: async () => [{ tag_name: 'engine-v2', assets: [{ name: 'engine-linux-x64.tgz' }] }],
+      }
+    },
+    now: () => 1,
+  })
+  const answer = await check('1.2.2')
+  assert.equal(answer.latest, '1.2.3')
+  assert.equal(answer.newer, true)
+  assert.deepEqual(asked, ['https://api.github.com/repos/qzhengpyuan/dsh-analytics/releases?per_page=100', page2])
 })
 
 await check('a missing or non-GitHub repository falls back to the default repo', () => {
@@ -68,7 +161,7 @@ await check('a missing or non-GitHub repository falls back to the default repo',
 })
 
 await check('the same version is not newer, and no tag means the current one', async () => {
-  const same = createUpdateCheck({ fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ tag_name: 'v0.56.2' }) }), now: () => 1 })
+  const same = createUpdateCheck({ fetchImpl: async () => releaseList(pluginRelease('v0.56.2')), now: () => 1 })
   assert.equal((await same('0.56.2')).newer, false)
 })
 
@@ -80,7 +173,7 @@ await check('answers are cached, and a failure is not', async () => {
     fetchImpl: async () => {
       calls += 1
       if (fail) throw new Error('offline')
-      return { ok: true, status: 200, json: async () => ({ tag_name: 'v0.57.0' }) }
+      return releaseList(pluginRelease('v0.57.0'))
     },
     now: () => clock,
   })
@@ -114,7 +207,7 @@ await check('concurrent asks share one request', async () => {
     fetchImpl: async () => {
       calls += 1
       await new Promise((resolve) => setTimeout(resolve, 20))
-      return { ok: true, status: 200, json: async () => ({ tag_name: 'v0.57.0' }) }
+      return releaseList(pluginRelease('v0.57.0'))
     },
     now: () => 1,
   })

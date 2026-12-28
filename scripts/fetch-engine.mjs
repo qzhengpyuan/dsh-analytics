@@ -28,6 +28,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveDshHome } from './dsh-home.mjs'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const argv = process.argv.slice(2)
@@ -68,7 +69,7 @@ if (!repo) {
 function githubToken() {
   if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN
   if (process.env.GH_TOKEN) return process.env.GH_TOKEN
-  const credentials = join(process.env.HOME ?? process.env.USERPROFILE ?? '', '.dsh', '.credentials.yaml')
+  const credentials = join(resolveDshHome(), '.credentials.yaml')
   if (!existsSync(credentials)) return null
   const text = readFileSync(credentials, 'utf8')
   const match = /^\s*GITHUB_TOKEN:\s*['"]?([^\s'"]+)['"]?\s*$/m.exec(text)

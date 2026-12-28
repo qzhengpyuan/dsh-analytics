@@ -12,6 +12,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execCommandSync } from './command.mjs'
 
 export function engineStagingEntries(engineRoot, platformDir) {
   return readdirSync(engineRoot).filter((entry) => entry === platformDir)
@@ -65,7 +66,7 @@ function pack() {
     }
     writeFileSync(join(staging, 'package.json'), `${JSON.stringify({ ...pkg, files }, null, 2)}\n`)
 
-    const output = execFileSync('npm', ['pack', '--pack-destination', root, '--silent'], {
+    const output = execCommandSync('npm', ['pack', '--pack-destination', root, '--silent'], {
       cwd: staging,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'inherit'],

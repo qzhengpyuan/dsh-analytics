@@ -13,12 +13,16 @@
  * 仓库已公开（2026-11-18 起），无需 token；有 GITHUB_TOKEN / GH_TOKEN 或
  * ~/.dsh/.credentials.yaml 的 refs.GITHUB_TOKEN 时会带上（匿名限流时更稳，与 fetch-engine.mjs 同源）。
  */
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execCommandSync } from './command.mjs'
+import { installCacheDir, resolveDshHome } from './dsh-home.mjs'
+import { classifyPluginAsset, MAX_RELEASE_PAGES, nextLink, pickPluginRelease, pickTarball } from './releases.mjs'
+
+export { installCacheDir, pickPluginRelease, pickTarball, resolveDshHome }
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
@@ -45,6 +49,9 @@ if (offlineIndex >= 0) {
 // the profile name. With no --offline there is nothing to skip (index 0 used to
 // be dropped unconditionally, which silently ignored `install.mjs web`).
 const positional = argv.filter((arg, index) => !arg.startsWith('--') && !(offlineIndex >= 0 && index === offlineIndex + 1))
+
+const dshHome = resolveDshHome()
+const credentialsPath = join(dshHome, '.credentials.yaml')
 /**
  * Which profile to install into.
  *
@@ -56,7 +63,7 @@ const positional = argv.filter((arg, index) => !arg.startsWith('--') && !(offlin
  */
 function pickProfile() {
   if (positional[0]) return positional[0]
-  const profilesDir = join(homedir(), '.dsh', 'profiles')
+  const profilesDir = join(dshHome, 'profiles')
   const found = existsSync(profilesDir)
     ? readdirSync(profilesDir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
     : []
@@ -70,7 +77,7 @@ function token() {
     const value = process.env[name]
     if (value && value.trim()) return value.trim()
   }
-  const store = join(homedir(), '.dsh', '.credentials.yaml')
+  const store = credentialsPath
   if (!existsSync(store)) return null
   const text = readFileSync(store, 'utf8')
   const match = text.match(/^\s*GITHUB_TOKEN:\s*(\S+)\s*$/m)
@@ -80,22 +87,110 @@ function token() {
 const auth = token()
 const headers = auth ? { Authorization: `Bearer ${auth}`, Accept: 'application/vnd.github+json' } : { Accept: 'application/vnd.github+json' }
 
+const API_BASE = 'https://api.github.com'
+const API_TIMEOUT_MS = 15_000
+const DOWNLOAD_TIMEOUT_MS = 120_000
+
+function timeoutSignal(ms) {
+  return typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(ms) : undefined
+}
+
+function requestUrl(path) {
+  return /^https?:\/\//i.test(path) ? path : `${API_BASE}${path}`
+}
+
+function normalizeRequestError(error, url, timeoutMs) {
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+    return new Error(`GitHub 请求超时（${timeoutMs}ms）：${url}`)
+  }
+  return error
+}
+
+async function fetchUrl(url, options, timeoutMs) {
+  try {
+    return await fetch(url, { ...options, signal: timeoutSignal(timeoutMs) })
+  } catch (error) {
+    throw normalizeRequestError(error, url, timeoutMs)
+  }
+}
+
+async function readBody(reader, url, timeoutMs) {
+  try {
+    return await reader()
+  } catch (error) {
+    throw normalizeRequestError(error, url, timeoutMs)
+  }
+}
+
+async function responseDetail(response) {
+  let message = ''
+  try {
+    const text = await response.text()
+    if (text) {
+      try {
+        const data = JSON.parse(text)
+        message = typeof data?.message === 'string' ? data.message : ''
+      } catch {
+        message = text.trim().slice(0, 200)
+      }
+    }
+  } catch {
+    // body unavailable: status and rate-limit headers still describe the failure
+  }
+  const remaining = response.headers?.get?.('x-ratelimit-remaining')
+  const reset = response.headers?.get?.('x-ratelimit-reset')
+  const retryAfter = response.headers?.get?.('retry-after')
+  const rateLimited = response.status === 429 || remaining === '0'
+  const parts = []
+  if (message) parts.push(message)
+  if (rateLimited) {
+    const hints = []
+    if (remaining) hints.push(`x-ratelimit-remaining=${remaining}`)
+    if (reset) hints.push(`x-ratelimit-reset=${reset}`)
+    if (retryAfter) hints.push(`retry-after=${retryAfter}`)
+    parts.push(`限流${hints.length ? `（${hints.join('，')}）` : ''}`)
+  } else if (response.status === 403) {
+    parts.push('无权访问或限流')
+  }
+  return parts.join('；')
+}
+
 async function api(path) {
-  const response = await fetch(`https://api.github.com${path}`, { headers })
+  const url = requestUrl(path)
+  const response = await fetchUrl(url, { headers }, API_TIMEOUT_MS)
   if (response.status === 404) {
     throw new Error(auth
       ? `GitHub 上取不到 ${path}：检查 token 是否有该仓库/Release 的访问权（refs.GITHUB_TOKEN）`
-      : `GitHub 上取不到 ${path}：仓库或 Release 不存在，或匿名请求被限流（可设 GITHUB_TOKEN 或 ~/.dsh/.credentials.yaml 的 refs.GITHUB_TOKEN）`)
+      : `GitHub 上取不到 ${path}：仓库或 Release 不存在，或匿名请求被限流（可设 GITHUB_TOKEN 或 ${credentialsPath} 的 refs.GITHUB_TOKEN）`)
   }
-  if (!response.ok) throw new Error(`GitHub API ${path} 返回 ${response.status}`)
-  return response.json()
+  if (!response.ok) {
+    const detail = await responseDetail(response)
+    const hint = auth ? '' : `（可设 GITHUB_TOKEN 或 ${credentialsPath} 的 refs.GITHUB_TOKEN）`
+    throw new Error(`GitHub API ${path} 返回 ${response.status}${detail ? `：${detail}` : ''}${hint}`)
+  }
+  return { data: await readBody(() => response.json(), url, API_TIMEOUT_MS), headers: response.headers }
+}
+
+async function listReleases() {
+  let url = `${API_BASE}/repos/${REPO}/releases?per_page=100`
+  const releases = []
+  for (let page = 0; url && page < MAX_RELEASE_PAGES; page += 1) {
+    const { data, headers: responseHeaders } = await api(url)
+    if (!Array.isArray(data)) throw new Error('GitHub 返回的发布列表格式不对')
+    releases.push(...data)
+    url = nextLink(responseHeaders?.get?.('link') ?? '')
+  }
+  return releases
 }
 
 async function download(asset, target) {
-  const url = `https://api.github.com/repos/${REPO}/releases/assets/${asset.id}`
-  const response = await fetch(url, { headers: { ...headers, Accept: 'application/octet-stream' } })
-  if (!response.ok) throw new Error(`下载 ${asset.name} 失败：HTTP ${response.status}`)
-  const buffer = Buffer.from(await response.arrayBuffer())
+  const url = `${API_BASE}/repos/${REPO}/releases/assets/${asset.id}`
+  const response = await fetchUrl(url, { headers: { ...headers, Accept: 'application/octet-stream' } }, DOWNLOAD_TIMEOUT_MS)
+  if (!response.ok) {
+    const detail = await responseDetail(response)
+    throw new Error(`下载 ${asset.name} 失败：HTTP ${response.status}${detail ? `（${detail}）` : ''}`)
+  }
+  const buffer = Buffer.from(await readBody(() => response.arrayBuffer(), url, DOWNLOAD_TIMEOUT_MS))
   writeFileSync(target, buffer)
   return buffer
 }
@@ -106,20 +201,20 @@ function sha256(buffer) {
 
 let workDir = null
 
-function suffixOf(name) { return (name.match(/-(\w+-\w+)\.tgz$/) ?? [])[1] ?? null }
-
-// Releases carry one tarball per platform (`-linux-x64`, `-win32-x64`, …) from
-// 0.32 on, and one plain name before that. A platform-suffixed tarball carries
-// that platform's engine binary, so falling back to whatever came first would
-// install a plugin whose engine cannot start at all: refuse instead.
-export function pickTarball(candidates, platform = process.platform, arch = process.arch) {
-  const wanted = `-${platform}-${arch}.tgz`
-  const exact = candidates.find((asset) => asset.name.endsWith(wanted))
-  if (exact) return exact
-  const legacy = candidates.filter((asset) => suffixOf(asset.name) === null)
-  if (legacy.length > 0) return legacy[0]
-  const have = candidates.map((asset) => suffixOf(asset.name) ?? '通用').join('、')
-  throw new Error(`这个发布没有 ${platform}-${arch} 的包，只有 ${have}。引擎是按平台打包的，请在对应平台上安装；如果本机就是这个平台，可以在源码目录里跑 npm run pack 自己打一份（需要 engine/${platform}-${arch}）。`)
+export function persistTarball(source, name, home = dshHome) {
+  const dir = installCacheDir(home)
+  mkdirSync(dir, { recursive: true })
+  const target = join(dir, name)
+  if (resolve(source) === resolve(target)) return target
+  const partial = `${target}.${process.pid}.part`
+  try {
+    copyFileSync(source, partial)
+    renameSync(partial, target)
+  } catch (error) {
+    rmSync(partial, { force: true })
+    throw error
+  }
+  return target
 }
 
 async function main() {
@@ -130,24 +225,31 @@ async function main() {
   let version
 
   if (offline) {
-    tgz = resolve(offline)
-    if (!existsSync(tgz)) throw new Error(`找不到 ${tgz}`)
-    version = (basename(tgz).match(/dsh-analytics-pspp-(\d+\.\d+\.\d+)(?:-[a-z0-9-]+)?\.tgz/) ?? [])[1] ?? 'unknown'
-    console.log(`本地包：${tgz}（版本 ${version}）`)
-    const digest = sha256(readFileSync(tgz))
+    const source = resolve(offline)
+    if (!existsSync(source)) throw new Error(`找不到 ${source}`)
+    version = (basename(source).match(/dsh-analytics-pspp-(\d+\.\d+\.\d+)(?:-[a-z0-9-]+)?\.tgz/) ?? [])[1] ?? 'unknown'
+    console.log(`本地包：${source}（版本 ${version}）`)
+    const digest = sha256(readFileSync(source))
     console.log(`sha256：${digest}`)
+    tgz = persistTarball(source, basename(source))
+    console.log(`已保存到缓存：${tgz}`)
   } else {
-    const release = await api(`/repos/${REPO}/releases/latest`)
+    const releases = await listReleases()
+    const release = pickPluginRelease(releases)
+    if (!release) throw new Error('GitHub 上没有挂着 dsh-analytics-pspp-*.tgz 资产的插件 Release')
     version = release.tag_name.replace(/^v/, '')
-    console.log(`最新发布：${release.tag_name}`)
+    console.log(`最新插件发布：${release.tag_name}`)
     // Releases carry one tarball per platform (`-linux-x64`, `-win32-x64`, …) and
     // the older ones carried a single plain name: take this machine's build when
     // it is there, and fall back to whatever the release does have.
-    const candidates = release.assets.filter((asset) => new RegExp(`^dsh-analytics-pspp-${version.replace(/\./g, '\\.')}(?:-[a-z0-9-]+)?\\.tgz$`).test(asset.name))
+    const candidates = release.assets.filter((asset) => {
+      const info = classifyPluginAsset(asset.name)
+      return info !== null && info.version === version
+    })
     if (candidates.length === 0) throw new Error(`${release.tag_name} 没有挂 dsh-analytics-pspp-${version}*.tgz（资产：${release.assets.map(a => a.name).join(', ') || '无'}）`)
     const tarball = pickTarball(candidates, process.platform, process.arch)
-    tgz = join(work, tarball.name)
-    const buffer = await download(tarball, tgz)
+    const workTgz = join(work, tarball.name)
+    const buffer = await download(tarball, workTgz)
     const digest = sha256(buffer)
     const sums = release.assets.find(asset => asset.name === 'SHA256SUMS')
     if (sums) {
@@ -160,9 +262,10 @@ async function main() {
     } else {
       console.log(`sha256：${digest}（该发布没有 SHA256SUMS 资产，未能自动比对）`)
     }
+    tgz = persistTarball(workTgz, tarball.name)
   }
 
-  const profileJson = join(homedir(), '.dsh', 'profiles', PROFILE, 'package.json')
+  const profileJson = join(dshHome, 'profiles', PROFILE, 'package.json')
   console.log()
   console.log(`接下来，对 profile「${PROFILE}」：`)
   console.log(`  dsh plugin --profile ${PROFILE} add file:${tgz}`)
@@ -174,7 +277,7 @@ async function main() {
     return
   }
 
-  execFileSync('dsh', ['plugin', '--profile', PROFILE, 'add', `file:${tgz}`], { stdio: 'inherit' })
+  execCommandSync('dsh', ['plugin', '--profile', PROFILE, 'add', `file:${tgz}`], { stdio: 'inherit' })
 
   if (!existsSync(profileJson)) throw new Error(`找不到 ${profileJson}`)
   const pkg = JSON.parse(readFileSync(profileJson, 'utf8'))
