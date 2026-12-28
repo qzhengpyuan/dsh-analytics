@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 
 import {
   chiSquareCritical, computePower, fCriticalValue, noncentralChiSquareUpper, noncentralFupper,
-  powerTable, tCritical,
+  noncentralTupper, powerTable, tCritical,
 } from '../lib/power.js'
 import { normalCdf, normalQuantile, studentP } from '../lib/dist.js'
 
@@ -160,6 +160,83 @@ check('the panel table carries the numbers and how they were obtained', () => {
   assert.equal(byLabel.get('合计例数'), '128')
   assert.equal(byLabel.get('把握度'), '0.801')
   assert.ok(table.notes.some((note) => /α = 0.05/.test(note)))
+})
+
+check('fractional degrees of freedom use the accurate noncentral t quadrature', () => {
+  const reference = [
+    [1.96, 1.001, 3, 0.827389697846018],
+    [1.96, 1.1, 3, 0.826548264925564],
+    [1.96, 1.25, 3, 0.825791601030291],
+    [1.96, 1.5, 3, 0.825413276270189],
+    [1.96, 1.75, 3, 0.825656581366514],
+    [1.96, 2.5, 3, 0.827724376174709],
+    [1.0, 1.001, 0, 0.249933843796014],
+    [1.0, 1.1, 0, 0.243817196349502],
+    [1.0, 1.25, 0, 0.235939382973907],
+    [1.0, 1.5, 0, 0.225567683638333],
+    [1.0, 1.75, 0, 0.217612742641019],
+    [3.0, 1.1, 3, 0.648724551335007],
+  ]
+  for (const [t, df, delta, expected] of reference) {
+    close(noncentralTupper(t, df, delta), expected, 1e-12, `noncentralTupper(${t}, ${df}, ${delta})`)
+  }
+})
+
+check('noncentral t handles zero, negative t and degrees of freedom below one', () => {
+  close(noncentralTupper(0, 1, 3), normalCdf(3), 1e-12, 't=0 df=1 delta=3')
+  close(noncentralTupper(0, 0.5, 3), normalCdf(3), 1e-12, 't=0 df=0.5 delta=3')
+  close(noncentralTupper(0, 10, -1.5), normalCdf(-1.5), 1e-12, 't=0 df=10 delta=-1.5')
+  const reference = [
+    [-1, 1.1, 3, 0.999735900395737],
+    [-1, 0.5, 3, 0.999505557036472],
+    [1, 0.5, 3, 0.960596197482052],
+    [0.5, 0.5, 2, 0.939006086090385],
+    [-2, 0.5, -1, 0.520496351815205],
+    [1, 0.2, 3, 0.956490085866965],
+    [1, 0.1, 3, 0.959587433533833],
+  ]
+  for (const [t, df, delta, expected] of reference) {
+    close(noncentralTupper(t, df, delta), expected, 1e-12, `noncentralTupper(${t}, ${df}, ${delta})`)
+  }
+  close(noncentralTupper(-1.5, 2.5, 1.2), 1 - noncentralTupper(1.5, 2.5, -1.2), 1e-12, 'negative-t symmetry')
+  assert.throws(() => noncentralTupper(1, 0, 0), /自由度要大于 0/)
+  assert.throws(() => noncentralTupper(1, -0.5, 0), /自由度要大于 0/)
+})
+
+check('noncentral t keeps fractional and tiny df accurate near the endpoint', () => {
+  const reference = [
+    [2, 0.55, 3, 0.833487239242314],
+    [1, 0.7, 3, 0.963406987782436],
+    [0.5, 0.75, 3, 0.993005180854867],
+    [1, 0.9, 3, 0.965533453123045],
+    [1, 0.95, 3, 0.965977616461540],
+    [1, 0.3, 3, 0.957334298355163],
+    [1, 0.001, 3, 0.996173312839313],
+    [1, 0.0001, 3, 0.998287442809068],
+  ]
+  for (const [t, df, delta, expected] of reference) {
+    close(noncentralTupper(t, df, delta), expected, 1e-12, `noncentralTupper(${t}, ${df}, ${delta})`)
+  }
+})
+
+check('noncentral t stays accurate for fractional df above three and the seam at four', () => {
+  const reference = [
+    [0.1, 3.01, 3, 0.998167366819112],
+    [0.1, 3.05, 3, 0.998166961491795],
+    [0.1, 3.1, 3, 0.998166468370548],
+    [0.1, 3.2, 3, 0.998165524808414],
+    [0.1, 3.5, 3, 0.998162995141861],
+    [0.1, 3.8, 3, 0.998160839816111],
+    [0.1, 4, 3, 0.998159572094105],
+    [0.1, 4.5, 3, 0.998156870930712],
+    [0.1, 10, 3, 0.998144609567446],
+    [1.96, 4, 3, 0.832240103536177],
+    [1.96, 4.5, 3, 0.833480644393484],
+    [1.96, 10, 3, 0.841076161503893],
+  ]
+  for (const [t, df, delta, expected] of reference) {
+    close(noncentralTupper(t, df, delta), expected, 1e-12, `noncentralTupper(${t}, ${df}, ${delta})`)
+  }
 })
 
 console.log(`\npower: ${checks} checks passed`)

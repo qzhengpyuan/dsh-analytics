@@ -36,16 +36,36 @@ check('a moving average forecasts the mean of the previous window, and nothing b
 
 check('simple exponential smoothing applies level = a*y + (1-a)*level', () => {
   const out = computeTimeSeries(series([1, 2, 3, 4, 5, 6]), { variable: 'y', method: 'ses', alpha: 0.5, periods: 1 })
-  assert.deepEqual(out.model.fitted.map((value) => round(value)), [1, 1, 1.5, 2.25, 3.125, 4.0625])
+  assert.deepEqual(out.model.fitted.map((value) => round(value)), [null, 1, 1.5, 2.25, 3.125, 4.0625])
   // The last level, 4.0625 + 0.5*(6 - 4.0625) = 5.03125.
   assert.equal(round(out.model.forecast[0], 6), 5.03125)
+  assert.equal(out.model.count, 5)
+  assert.equal(round(out.model.mae, 4), 1.6125)
 })
 
-check('Holt smoothing reproduces a straight line exactly and extends it', () => {
+check('Holt smoothing starts from the first level with zero trend and extends it', () => {
   const out = computeTimeSeries(series([1, 2, 3, 4, 5, 6]), { variable: 'y', method: 'des', alpha: 0.5, beta: 0.5, periods: 2 })
-  assert.deepEqual(out.model.fitted.map((value) => round(value)), [1, 2, 3, 4, 5, 6])
-  assert.deepEqual(out.model.forecast.map((value) => round(value)), [7, 8])
-  assert.equal(round(out.model.mae), 0)
+  assert.equal(out.model.fitted[0], null)
+  ;[1, 1.75, 2.9375, 4.296875, 5.65234375].forEach((expected, index) => {
+    assert.ok(Math.abs(out.model.fitted[index + 1] - expected) < 1e-12, `fitted[${index + 1}] = ${out.model.fitted[index + 1]}`)
+  })
+  ;[6.9169921875, 8.0078125].forEach((expected, index) => {
+    assert.ok(Math.abs(out.model.forecast[index] - expected) < 1e-12, `forecast[${index}] = ${out.model.forecast[index]}`)
+  })
+  assert.equal(out.model.count, 5)
+  assert.equal(round(out.model.mae, 5), 0.87266)
+})
+
+check('short SES and Holt series have a real first forecast and no zero residual', () => {
+  for (const method of ['ses', 'des']) {
+    const out = computeTimeSeries(series([2, 5, 11]), { variable: 'y', method, alpha: 0.5, beta: 0.5, periods: 1 })
+    assert.equal(out.model.fitted[0], null, `${method}: the first period has no prior forecast`)
+    assert.equal(out.model.fitted[1], 2, `${method}: period two is forecast from period one`)
+    assert.equal(out.model.residuals[0], null)
+    assert.equal(out.model.residuals[1], 3, `${method}: the first residual must not be zero`)
+    assert.equal(out.model.count, 2)
+    assert.ok(out.model.mae > 0)
+  }
 })
 
 check('the summary table names the method, the parameters and the three errors', () => {
@@ -80,6 +100,17 @@ check('the chart draws the fit over the observed line and only extends the fit',
   assert.deepEqual(observed.slice(4), [null, null, null], 'the observed line stops at the last case')
   assert.ok(fitted.slice(4).every((value) => typeof value === 'number'), 'the forecast is drawn')
   assert.match(out.chart.series[1].label, /简单指数平滑/)
+})
+
+check('default periods=0 keeps the fitted series in the chart', () => {
+  const out = computeTimeSeries(series([1, 2, 3, 4]), { variable: 'y', method: 'ma', span: 2 })
+  assert.equal(out.model.forecast.length, 0)
+  assert.equal(out.chart.labels.length, 4)
+  assert.equal(out.chart.series.length, 2, 'observed and fitted are both drawn without a forecast')
+  assert.deepEqual(out.chart.series[1].points.map((point) => point.value), [null, null, 1.5, 2.5])
+  assert.equal(out.tables[1].matrix.length, 5, 'header plus four observed cases')
+  assert.deepEqual(out.tables[1].matrix[4], ['4', '4.000', '2.500', '1.500'])
+  assert.match(out.notes.join('\n'), /没有外推/)
 })
 
 check('missing cases are dropped but the original case numbers are kept', () => {

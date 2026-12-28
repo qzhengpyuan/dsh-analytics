@@ -160,6 +160,31 @@ await check('a declared missing code is not a time value', () => {
   assert.equal(out.last, 2)
 })
 
+await check('a missing code in the group variable is not a group of its own', () => {
+  const text = dataset([
+    [1, 1, 'A'], [2, 0, 'A'], [3, 1, 'B'], [4, 0, 'B'], [5, 1, 'X'], [6, 1, 'X'],
+  ])
+  text.variables[2] = { ...text.variables[2], missing: ['X'] }
+  const byText = computeLifeTable(text, { time: 't', status: 's', group: 'g', interval: 2 })
+  assert.deepEqual(byText.groups, ['A', 'B'])
+  assert.equal(byText.cases, 4)
+  assert.equal(byText.dropped, 2)
+  assert.match(byText.notes.join('\n'), /2 个个案因为时间\/状态\/分组缺失/)
+
+  const numeric = {
+    variables: [
+      { name: 't', type: 'numeric' },
+      { name: 's', type: 'numeric' },
+      { name: 'g', type: 'numeric', missing: [9] },
+    ],
+    rows: [[1, 1, 1], [2, 0, 1], [3, 1, 2], [4, 0, 2], [5, 1, 9], [6, 1, 9]],
+  }
+  const byNumber = computeLifeTable(numeric, { time: 't', status: 's', group: 'g', interval: 2 })
+  assert.deepEqual(byNumber.groups, ['1', '2'])
+  assert.equal(byNumber.cases, 4)
+  assert.equal(byNumber.dropped, 2)
+})
+
 await check('any non-zero status code is an event, zero is censoring', () => {
   const out = computeLifeTable(dataset([[1, 1, 'A'], [2, 2, 'A'], [3, 0, 'A']]), { time: 't', status: 's', interval: 100 })
   assert.equal(cell(out, 1, '期内事件数'), '2', 'status codes 1 and 2 are both events')

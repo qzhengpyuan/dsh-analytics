@@ -6,16 +6,21 @@ import { requestedRegression, classifyScript, inlineCommandProblem, inlineDataRa
 
 let checks = 0
 const failures = []
+const pending = []
 const check = (name, fn) => {
-  try {
-    fn()
-    checks += 1
-    console.log(`ok   ${name}`)
-  } catch (error) {
-    failures.push(name)
-    process.exitCode = 1
-    console.error(`FAIL ${name}: ${error.message}`)
-  }
+  const promise = (async () => {
+    try {
+      await fn()
+      checks += 1
+      console.log(`ok   ${name}`)
+    } catch (error) {
+      failures.push(name)
+      process.exitCode = 1
+      console.error(`FAIL ${name}: ${error.message}`)
+    }
+  })()
+  pending.push(promise)
+  return promise
 }
 
 // Reference values from R on exactly this table (1 / car::vif(lm(score ~ age + id))):
@@ -960,6 +965,99 @@ check('Durbin-Watson is worked out from residuals in case order', () => {
   assert.equal(durbinWatsonTable(big, { dependent: 'y', independents: [] }), null, 'no predictors, no DW')
 })
 
+check('Durbin-Watson bounds follow n and flag both inconclusive zones', () => {
+  const simple = (n, freq) => {
+    const rows = Array.from({ length: n }, (_, index) => [index + Math.sin(freq * index), index])
+    return durbinWatsonTable(
+      { variables: [{ name: 'y', type: 'numeric' }, { name: 'x', type: 'numeric' }], rows },
+      { dependent: 'y', independents: ['x'] },
+    )
+  }
+  const lastNote = (table) => table.notes[table.notes.length - 1]
+  const at20 = simple(20, 1.305)
+  assert.equal(at20.matrix[1][1], '1.479')
+  assert.match(lastNote(at20), /1\.201 \/ 1\.411/, 'n = 20 uses the Savin-White row, not n ≈ 100')
+  assert.match(lastNote(at20), /落在无自相关区间/)
+  assert.doesNotMatch(lastNote(at20), /存在正自相关/)
+
+  const upper20 = simple(20, 1.9553715)
+  const upperValue = Number(upper20.matrix[1][1])
+  assert.ok(upperValue > 2.589 && upperValue <= 2.799, `DW ${upperValue} should be in the upper inconclusive zone`)
+  assert.match(lastNote(upper20), /落在上侧不确定区间/)
+  const negative20 = simple(20, 2.10517)
+  assert.ok(Number(negative20.matrix[1][1]) > 2.799)
+  assert.match(lastNote(negative20), /存在负自相关的迹象/)
+
+  const n100Inconclusive = simple(100, 1.40)
+  assert.match(lastNote(n100Inconclusive), /1\.654 \/ 1\.694/)
+  assert.match(lastNote(n100Inconclusive), /落在下侧不确定区间/)
+  assert.match(lastNote(simple(100, 1.39)), /小于 5% 下限，存在正自相关的迹象/)
+  assert.match(lastNote(simple(100, 1.43)), /落在无自相关区间/)
+  assert.match(lastNote(simple(100, 1.74)), /落在上侧不确定区间/)
+  assert.match(lastNote(simple(100, 1.76)), /大于 4−下限，存在负自相关的迹象/)
+  assert.match(lastNote(simple(101, 1.4)), /超出表范围/, 'n > 100 is outside the table')
+})
+
+check('Savin-White bounds match the published table across n and k = 2..5', () => {
+  const tableFor = (n, k) => {
+    const variables = [
+      { name: 'y', type: 'numeric' },
+      ...Array.from({ length: k }, (_, index) => ({ name: `x${index + 1}`, type: 'numeric' })),
+    ]
+    const rows = Array.from({ length: n }, (_, index) => {
+      const xs = Array.from({ length: k }, (_, j) => Math.sin((index + 1) * (j + 1) * 0.73) + 0.1 * ((index * j) % 3))
+      const y = xs.reduce((sum, value, j) => sum + value * (j + 1), 0) + Math.sin(index * 1.31)
+      return [y, ...xs]
+    })
+    return durbinWatsonTable(
+      { variables, rows },
+      { dependent: 'y', independents: variables.slice(1).map((variable) => variable.name) },
+    )
+  }
+  // Every value corrected against Savin & White (1977), plus unchanged checks
+  // from the same table so a typo outside the corrections list is caught too.
+  const references = [
+    [15, 2, 0.946, 1.543],
+    [18, 1, 1.158, 1.391],
+    [19, 2, 1.074, 1.536],
+    [19, 5, 0.752, 2.023],
+    [20, 2, 1.100, 1.537],
+    [20, 5, 0.792, 1.991],
+    [21, 5, 0.829, 1.964],
+    [22, 1, 1.239, 1.429],
+    [23, 4, 0.986, 1.785],
+    [23, 5, 0.895, 1.920],
+    [24, 3, 1.101, 1.656],
+    [27, 1, 1.316, 1.469],
+    [27, 4, 1.084, 1.753],
+    [30, 5, 1.071, 1.833],
+    [32, 2, 1.309, 1.574],
+    [34, 2, 1.333, 1.580],
+    [34, 5, 1.144, 1.808],
+    [36, 1, 1.411, 1.525],
+    [36, 4, 1.236, 1.724],
+    [38, 3, 1.318, 1.656],
+    [38, 4, 1.261, 1.722],
+    [40, 3, 1.338, 1.659],
+    [40, 5, 1.230, 1.786],
+    [50, 5, 1.335, 1.771],
+    [55, 1, 1.528, 1.601],
+    [55, 2, 1.490, 1.641],
+    [70, 2, 1.554, 1.672],
+    [70, 3, 1.525, 1.703],
+    [75, 5, 1.487, 1.770],
+    [85, 4, 1.550, 1.747],
+    [100, 4, 1.592, 1.758],
+    [100, 5, 1.571, 1.780],
+  ]
+  for (const [n, k, low, high] of references) {
+    const table = tableFor(n, k)
+    assert.ok(table, `the ${n} x ${k} fixture should produce a DW table`)
+    const note = table.notes[table.notes.length - 1]
+    assert.match(note, new RegExp(`${low.toFixed(3)} / ${high.toFixed(3)}`), `n=${n} k=${k}: ${note}`)
+  }
+})
+
 check("influence diagnostics use the hat matrix, not an inverse that collinearity breaks", () => {
   // Five points: four on y = 2x + 1, one pulled far away. For a simple
   // regression the leverage is 1/n + (x - x̄)²/Sxx = .6/.3/.2/.3/.6, which is
@@ -1617,7 +1715,7 @@ check('a blank SPSS-style Levene row does not hide the row after it', () => {
   }
 })
 
-check('a mixed run keeps the two variance advices on their own tables', async () => {
+await check('a mixed run keeps the two variance advices on their own tables', async () => {
   // ONEWAY prints Levene in "Test of Homogeneity of Variances"; a t test keeps
   // it inside "Independent Samples Test". One syntax can contain both, and each
   // table must get the sentence that matches it.
@@ -1877,6 +1975,7 @@ check('the residual plots come from the same fit the coefficients do', () => {
   assert.deepEqual(regressionPlots(dataset, { dependent: 'y', independents: [] }), [])
 })
 
+await Promise.all(pending)
 console.log(`\nregression: ${checks} checks passed${failures.length ? ` (with ${failures.length} failures)` : ''}`)
 
 // Keep the summary last and repeat the exit code here: a `FAIL` line alone must

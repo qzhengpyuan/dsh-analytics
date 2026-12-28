@@ -130,6 +130,34 @@ check('a declared missing code in a predictor drops the case like an empty cell'
   assert.equal(out.model.cases, 30, 'the two 999-coded cases are dropped')
 })
 
+check('categories seen only on rows with missing covariates are dropped before the reference is chosen', () => {
+  const rows = []
+  for (const x of [0, 1]) {
+    for (let index = 0; index < 2; index += 1) {
+      rows.push([1, x], [2, x])
+    }
+  }
+  rows.push([3, null], [3, null], [4, 999], [4, 999])
+  const data = {
+    variables: [
+      { name: 'y', type: 'numeric' },
+      { name: 'x', type: 'numeric', missing: [999] },
+    ],
+    rows,
+  }
+  const out = computeMultinomial(data, { dependent: 'y', independents: ['x'] })
+  assert.deepEqual(out.model.categories, ['1', '2'], 'the empty 3 and 4 levels are not categories')
+  assert.equal(out.model.reference, '2', 'the reference is the last surviving category, not an empty one')
+  assert.equal(out.model.cases, 8)
+  assert.equal(out.model.separated, false)
+  assert.equal(out.model.converged, true)
+  assert.deepEqual(out.model.coefficients.map((block) => block.level), ['1'])
+  assert.throws(
+    () => computeMultinomial(data, { dependent: 'y', independents: ['x'], reference: '3' }),
+    /参照类别「3」不在因变量的取值里（可用：1、2）/,
+  )
+})
+
 check('a rejected non-finite Newton step leaves finite coefficients and says so', () => {
   const rows = []
   for (let index = 0; index < 20; index += 1) rows.push([index * 1e200, index < 10 ? 'lo' : 'hi'])

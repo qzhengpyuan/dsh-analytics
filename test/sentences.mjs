@@ -494,4 +494,250 @@ check('engine plumbing tables are not counted as unreadable tables', () => {
   assert.deepEqual(out.skipped, [], out.skipped.join(' | '))
 })
 
+check('uncomputable p values and statistics become readable text, not null or NaN', () => {
+  const clean = (text) => assert.doesNotMatch(text, /\bNaN\b|\bnull\b|\bundefined\b|Infinit/i)
+
+  const [paired] = sentencesOf([item('Paired Samples Test', [
+    ['', '', 'Paired Differences', '', '', '', '', 't', 'df', 'Sig. (2-tailed)'],
+    ['', '', 'Mean', 'Std. Deviation', 'S.E. Mean', '95% CI', '', '', '', ''],
+    ['', '', '', '', '', 'Lower', 'Upper', '', '', ''],
+    ['', 'y - x', '.00', '.00', '.00', '.00', '.00', 'NaN', '1', 'NaN'],
+  ])]).sentences
+  assert.equal(paired.text, '配对样本 t 检验（y - x）：平均差 .00，t(1) = —，p 无法计算。')
+  clean(paired.text)
+  assert.equal(paired.values.t, null)
+  assert.equal(paired.values.p, null)
+  assert.equal(paired.values.meanDifference, 0)
+
+  const [one] = sentencesOf([item('One-Sample Test', [
+    ['', 'Test Value = 5'],
+    ['', 't', 'df', 'Sig. (2-tailed)', 'Mean Difference', '95% Confidence Interval of the Difference', ''],
+    ['', '', '', '', '', 'Lower', 'Upper'],
+    ['y', 'NaN', '19', '.', '1.00', '.50', '1.50'],
+  ])]).sentences
+  assert.equal(one.text, '单样本 t 检验（y 与检验值 5 比较）：t(19) = —，p 无法计算，均值差 1.00（95% CI .50 ~ 1.50）。')
+  clean(one.text)
+  assert.equal(one.values.t, null)
+  assert.equal(one.values.p, null)
+
+  const groups = item('Group Statistics', [
+    ['', 'Group', 'N', 'Mean', 'Std. Deviation', 'S.E. Mean'],
+    ['y', '1', '2', '5.50', '.71', '.50'],
+    ['', '2', '2', '7.50', '.71', '.50'],
+  ])
+  const independent = item('Independent Samples Test', [
+    ['', '', "Levene's Test", '', 'T-Test', '', '', '', '', '', ''],
+    ['', '', 'F', 'Sig.', 't', 'df', 'Sig. (2-tailed)', 'Mean Difference', 'Std. Error Difference', '95% CI', ''],
+    ['', '', '', '', '', '', '', '', '', 'Lower', 'Upper'],
+    ['y', 'Equal variances assumed', 'NaN', 'NaN', 'NaN', '2.00', '.', '-2.00', '.71', '-5.04', '1.04'],
+  ])
+  const [test] = sentencesOf([groups, independent]).sentences
+  assert.match(test.text, /t\(2\.00\) = —，p 无法计算，均值差 -2\.00/)
+  assert.match(test.text, /差异无法判断/)
+  assert.doesNotMatch(test.text, /差异不显著/)
+  clean(test.text)
+  assert.equal(test.values.t, null)
+  assert.equal(test.values.p, null)
+  assert.equal(test.values.meanDifference, -2)
+
+  const [anova] = sentencesOf([item('ANOVA', [
+    ['', '', 'Sum of Squares', 'df', 'Mean Square', 'F', 'Sig.'],
+    ['y', 'Between Groups', '16.00', '2', '8.00', 'NaN', 'NaN'],
+    ['', 'Within Groups', '1.50', '3', '.50', '', ''],
+    ['', 'Total', '17.50', '5', '', '', ''],
+  ])]).sentences
+  assert.equal(anova.text, '单因素方差分析（y）：F(2, 3) = —，p 无法计算。')
+  clean(anova.text)
+  assert.equal(anova.values.f, null)
+  assert.equal(anova.values.p, null)
+
+  const chi = sentencesOf([
+    item('Chi-Square Tests', [
+      ['', 'Value', 'df', 'Asymptotic Sig. (2-tailed)'],
+      ['Pearson Chi-Square', '6.19', '1', 'NaN'],
+      ['N of Valid Cases', '60', '', ''],
+    ]),
+    item('Chi-Square Tests', [
+      ['', 'Value', 'df', 'Asymptotic Sig. (2-tailed)'],
+      ['Pearson Chi-Square', '.', '1', '+Infinit'],
+      ['N of Valid Cases', '60', '', ''],
+    ]),
+  ]).sentences
+  assert.equal(chi.length, 2)
+  assert.equal(chi[0].text, 'Chi-Square Tests 的 Pearson 卡方：χ²(1) = 6.19，p 无法计算，n = 60。')
+  assert.equal(chi[0].values.chiSquare, 6.19)
+  assert.equal(chi[0].values.p, null)
+  assert.equal(chi[1].text, 'Chi-Square Tests 的 Pearson 卡方：χ²(1) = —，p 无法计算，n = 60。')
+  assert.equal(chi[1].values.chiSquare, null, 'a missing chi-square must not be recorded as 0')
+  assert.equal(chi[1].values.p, null)
+  chi.forEach((entry) => clean(entry.text))
+
+  const regression = sentencesOf([
+    item('Model Summary (y)', [
+      ['R', 'R Square', 'Adjusted R Square', 'Std. Error of the Estimate'],
+      ['.20', '.04', '.01', '2.31'],
+    ]),
+    item('ANOVA (y)', [
+      ['', 'Sum of Squares', 'df', 'Mean Square', 'F', 'Sig.'],
+      ['Regression', '6.22', '1', '6.22', 'NaN', 'NaN'],
+      ['Residual', '148.92', '28', '5.32', '', ''],
+      ['Total', '155.14', '29', '', '', ''],
+    ]),
+    item('Coefficients (y)', [
+      ['', 'Unstandardized Coefficients', '', 'Standardized Coefficients', 't', 'Sig.'],
+      ['', 'B', 'Std. Error', 'Beta', '', ''],
+      ['(Constant)', '13.57', '.78', '', '17.34', '.000'],
+      ['x', '.16', '.15', '.20', 'NaN', '.'],
+    ]),
+  ]).sentences
+  assert.equal(regression.length, 3)
+  assert.equal(regression[0].text, '线性回归（因变量 y）：R² = .04，F(1, 28) = —，p 无法计算。')
+  assert.equal(regression[0].values.f, null)
+  assert.equal(regression[0].values.p, null)
+  assert.equal(regression[2].text, 'x：B = .16，SE = .15，p 无法计算。')
+  assert.equal(regression[2].values.t, null)
+  assert.equal(regression[2].values.p, null)
+  regression.forEach((entry) => clean(entry.text))
+})
+
+check('group statistics, descriptives, frequencies, correlation N and logistic cells stay readable when blank', () => {
+  const clean = (text) => assert.doesNotMatch(text, /\bNaN\b|\bnull\b|\bundefined\b|Infinit/i)
+
+  const brokenGroups = item('Group Statistics', [
+    ['', 'Group', 'N', 'Mean', 'Std. Deviation', 'S.E. Mean'],
+    ['y', '1', '.', 'NaN', '.', 'NaN'],
+    ['', '2', 'NaN', '.', 'NaN', '.'],
+  ])
+  const brokenTest = item('Independent Samples Test', [
+    ['', '', "Levene's Test", '', 'T-Test', '', '', '', '', '', ''],
+    ['', '', 'F', 'Sig.', 't', 'df', 'Sig. (2-tailed)', 'Mean Difference', 'Std. Error Difference', '95% CI', ''],
+    ['', '', '', '', '', '', '', '', '', 'Lower', 'Upper'],
+    ['y', 'Equal variances assumed', 'NaN', 'NaN', 'NaN', '1.00', 'NaN', '-2.00', '.71', '-5.04', 'NaN'],
+  ])
+  const [brokenIndependent] = sentencesOf([brokenGroups, brokenTest]).sentences
+  assert.equal(
+    brokenIndependent.text,
+    '独立样本 t 检验（y）：1 组（n = —，M = —，SD = —）与 2 组（n = —，M = —，SD = —）之间差异无法判断，t(1.00) = —，p 无法计算，均值差 -2.00。',
+  )
+  clean(brokenIndependent.text)
+  assert.equal(brokenIndependent.values.groups[0].n, null)
+  assert.equal(brokenIndependent.values.groups[0].mean, null)
+  assert.equal(brokenIndependent.values.groups[0].sd, null)
+  assert.equal(brokenIndependent.values.groups[1].n, null)
+  assert.equal(brokenIndependent.values.groups[1].mean, null)
+  assert.equal(brokenIndependent.values.groups[1].sd, null)
+  const [brokenIndependentEn] = sentencesOf([brokenGroups, brokenTest], { language: 'en' }).sentences
+  assert.match(brokenIndependentEn.text, /1 \(n = —, M = —, SD = —\) versus 2 \(n = —, M = —, SD = —\)/)
+  assert.match(brokenIndependentEn.text, /p not computable/)
+  assert.doesNotMatch(brokenIndependentEn.text, /95% CI/)
+  clean(brokenIndependentEn.text)
+
+  const descriptives = sentencesOf([item('Descriptive Statistics', [
+    ['', 'N', 'Mean', 'Std Dev'],
+    ['badMean', '5', 'NaN', '1.0'],
+    ['badN', 'NaN', '7.500', '1.8708'],
+    ['badSd', '6', '8.000', '.'],
+  ])]).sentences
+  assert.equal(descriptives.length, 2, JSON.stringify(descriptives.map((entry) => entry.text)))
+  assert.equal(descriptives[0].text, 'badN：n = —，M = 7.500，SD = 1.8708。')
+  assert.equal(descriptives[0].values.n, null)
+  assert.equal(descriptives[0].values.mean, 7.5)
+  assert.equal(descriptives[1].text, 'badSd：n = 6，M = 8.000。')
+  assert.equal(descriptives[1].values.sd, null)
+  descriptives.forEach((entry) => clean(entry.text))
+
+  const [frequency] = sentencesOf([item('g', [
+    ['', '', 'Frequency', 'Percent', 'Valid Percent', 'Cumulative Percent'],
+    ['Valid', 'a', 'NaN', 'NaN', 'NaN', 'NaN'],
+    ['', 'b', '4', 'NaN', 'NaN', 'NaN'],
+    ['', 'c', '5', '25.0%', '25.0%', '25.0%'],
+    ['Total', '', '9', '100.0%', '', ''],
+  ])]).sentences
+  assert.equal(frequency.text, 'g 的分布：b 4 次，c 5 次（25.0%）。')
+  assert.deepEqual(frequency.values.counts, [
+    { label: 'b', frequency: 4, percent: null },
+    { label: 'c', frequency: 5, percent: '25.0%' },
+  ])
+  clean(frequency.text)
+
+  const [correlation] = sentencesOf([item('Correlations', [
+    ['', '', 'y', 'x'],
+    ['y', 'Pearson Correlation', '1.000', '.500'],
+    ['', 'Sig. (2-tailed)', '', '.030'],
+    ['', 'N', '6', 'NaN'],
+    ['x', 'Pearson Correlation', '.500', '1.000'],
+    ['', 'Sig. (2-tailed)', '.030', ''],
+    ['', 'N', '6', 'NaN'],
+  ])]).sentences
+  assert.equal(correlation.text, 'y 与 x 的 Pearson 相关：r = .500，p = 0.030。')
+  assert.equal(correlation.values.n, null)
+  clean(correlation.text)
+
+  const logistic = sentencesOf([item('Variables in the Equation', [
+    ['', '', 'B', 'S.E.', 'Wald', 'df', 'Sig.', 'Exp(B)', '95% CI for Exp(B)', ''],
+    ['', '', '', '', '', '', '', '', 'Lower', 'Upper'],
+    ['Step 1', 'x', '.02', '.', '.03', '1', 'NaN', '1.02', '.', '.'],
+    ['', 'z', '.02', 'NaN', '.03', '1', '.500', '1.02', '.', '1.25'],
+  ])]).sentences
+  assert.equal(logistic.length, 2)
+  assert.equal(logistic[0].text, 'x：OR = 1.02（B = .02），p 无法计算。')
+  assert.equal(logistic[0].values.se, null)
+  assert.equal(logistic[0].values.p, null)
+  assert.equal(logistic[1].text, 'z：OR = 1.02（B = .02），p = 0.500。')
+  assert.equal(logistic[1].values.se, null)
+  logistic.forEach((entry) => {
+    assert.doesNotMatch(entry.text, /SE =\s*(?:，|）)/)
+    assert.doesNotMatch(entry.text, /95% CI\s*~/)
+    clean(entry.text)
+  })
+
+  const mwTable = item('Test Statistics', [
+    ['', 'Mann-Whitney U', 'Wilcoxon W', 'Z', 'Asymp. Sig. (2-tailed)'],
+    ['y', '304.00', '769.00', '-2.16', 'NaN'],
+  ])
+  const [mw] = sentencesOf([mwTable]).sentences
+  assert.equal(mw.text, 'y：两组的位置分布差异无法判断（Mann-Whitney U = 304.00，Z = -2.16，p 无法计算）。')
+  assert.doesNotMatch(mw.text, /不显著|有统计学意义/)
+  clean(mw.text)
+  const [mwEn] = sentencesOf([mwTable], { language: 'en' }).sentences
+  assert.match(mwEn.text, /cannot be compared because p is not computable/)
+  assert.doesNotMatch(mwEn.text, /do not differ|differ in location/)
+  clean(mwEn.text)
+})
+
+check('correlation and logistic omit p when the significance row or column is absent', () => {
+  const clean = (text) => assert.doesNotMatch(text, /\bNaN\b|\bnull\b|\bundefined\b|Infinit/i)
+  const correlationTable = item('Correlations', [
+    ['', '', 'y', 'x'],
+    ['y', 'Pearson Correlation', '1.000', '.500'],
+    ['', 'N', '6', '6'],
+    ['x', 'Pearson Correlation', '.500', '1.000'],
+    ['', 'N', '6', '6'],
+  ])
+  const [correlation] = sentencesOf([correlationTable]).sentences
+  assert.equal(correlation.text, 'y 与 x 的 Pearson 相关：r = .500，n = 6。')
+  assert.equal(correlation.values.p, null)
+  assert.equal(correlation.values.n, 6)
+  assert.doesNotMatch(correlation.text, /p 无法计算/)
+  clean(correlation.text)
+  const [correlationEn] = sentencesOf([correlationTable], { language: 'en' }).sentences
+  assert.equal(correlationEn.text, 'y and x: r = .500, n = 6.')
+  assert.doesNotMatch(correlationEn.text, /p not computable/)
+  clean(correlationEn.text)
+
+  const logisticTable = item('Variables in the Equation', [
+    ['', '', 'B', 'Exp(B)'],
+    ['Step 1', 'x', '.02', '1.02'],
+  ])
+  const [logistic] = sentencesOf([logisticTable]).sentences
+  assert.equal(logistic.text, 'x：OR = 1.02（B = .02）。')
+  assert.equal(logistic.values.p, null)
+  assert.doesNotMatch(logistic.text, /p 无法计算/)
+  clean(logistic.text)
+  const [logisticEn] = sentencesOf([logisticTable], { language: 'en' }).sentences
+  assert.equal(logisticEn.text, 'x: OR = 1.02 (B = .02).')
+  assert.doesNotMatch(logisticEn.text, /p not computable/)
+  clean(logisticEn.text)
+})
+
 console.log(`\nsentences: ${checks} checks passed`)

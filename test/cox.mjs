@@ -217,6 +217,36 @@ check('the strata table counts every level and the notes say who owns the risk s
   assert.equal(out.model.strata.length, 2)
 })
 
+check('declared missing codes in a strata variable drop rows instead of forming a stratum', () => {
+  const baseline = computeCox(strataDataset(stratifiedRows), { time: 't', event: 'e', covariates: ['x'], strata: 's' })
+  const extra = [[1, 1, 0, 9], [2, 0, 1, 9], [3, 1, 1, 9], [4, 0, 0, 9]]
+  const numeric = {
+    variables: [
+      { name: 't', type: 'numeric' },
+      { name: 'e', type: 'numeric' },
+      { name: 'x', type: 'numeric' },
+      { name: 's', type: 'numeric', missing: [9] },
+    ],
+    rows: [...stratifiedRows.map(([t, e, x, s]) => [t, e, x, s === 'A' ? 1 : 2]), ...extra],
+  }
+  const byNumber = computeCox(numeric, { time: 't', event: 'e', covariates: ['x'], strata: 's' })
+  assert.equal(byNumber.model.n, 100, 'the 9-coded rows are dropped')
+  assert.deepEqual(byNumber.model.strata.map((entry) => entry.label), ['1', '2'])
+  assert.match(byNumber.notes[0], /按 s 分了 2 层/)
+  assert.equal(byNumber.matrix[1][1], baseline.matrix[1][1])
+  assert.ok(Math.abs(byNumber.model.logLikelihood - baseline.model.logLikelihood) < 1e-9)
+
+  const stringExtra = [[1, 1, 0, 'X'], [2, 0, 1, 'X'], [3, 1, 1, 'X'], [4, 0, 0, 'X']]
+  const withText = strataDataset([...stratifiedRows, ...stringExtra])
+  withText.variables[3] = { ...withText.variables[3], missing: ['X'] }
+  const byText = computeCox(withText, { time: 't', event: 'e', covariates: ['x'], strata: 's' })
+  assert.equal(byText.model.n, 100)
+  assert.deepEqual(byText.model.strata.map((entry) => entry.label), ['A', 'B'])
+  assert.equal(byText.strataTable[3][1], '100')
+  assert.equal(byText.matrix[1][1], baseline.matrix[1][1])
+  assert.ok(Math.abs(byText.model.logLikelihood - baseline.model.logLikelihood) < 1e-9)
+})
+
 check('the partial likelihood of a distinct-time fit matches the closed form', () => {
   // 变异复验抓到过：把 logLikelihood 里的 deaths 因子丢掉，-2LL 从 319.7 变成 113.7，
   // 而用例只对注文做文本匹配，数值从没被钉住。事件时间互不相同时 Breslow 就是标准

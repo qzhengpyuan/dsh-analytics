@@ -184,5 +184,84 @@ check('a quantile accepts the six-decimal value the panel shows', () => {
   assert.equal(computeDistribution({ distribution: 'poisson', x: 3, lambda: 2, probability: 0.857123 }).quantile, 3);
 })
 
+check('tiny chi-square and F quantiles are solved without an absolute tolerance floor', () => {
+  const chiSquare8 = computeDistribution({ distribution: 'chiSquare', x: 0, df1: 1, probability: 1e-8 }).quantile;
+  const chiSquare7 = computeDistribution({ distribution: 'chiSquare', x: 0, df1: 1, probability: 1e-7 }).quantile;
+  // χ²₁ 的左尾 P(X ≤ x) ≈ sqrt(2x/π), so x ≈ π p² / 2.
+  const chiExpected8 = Math.PI / 2 * 1e-16;
+  const chiExpected7 = Math.PI / 2 * 1e-14;
+  close(chiSquare8, chiExpected8, chiExpected8 * 1e-6, 'χ²(1) 的 1e-8 分位数');
+  close(chiSquare7, chiExpected7, chiExpected7 * 1e-6, 'χ²(1) 的 1e-7 分位数');
+  assert.ok(chiSquare7 > chiSquare8 && chiSquare8 > 0);
+
+  // For F(1, 2), P(F ≤ x) = sqrt(x / (x + 2)), so x = 2p² / (1 − p²) ≈ 2p².
+  const f8 = computeDistribution({ distribution: 'f', x: 0, df1: 1, df2: 2, probability: 1e-8 }).quantile;
+  const f7 = computeDistribution({ distribution: 'f', x: 0, df1: 1, df2: 2, probability: 1e-7 }).quantile;
+  close(f8, 2e-16, 2e-22, 'F(1,2) 的 1e-8 分位数');
+  close(f7, 2e-14, 2e-20, 'F(1,2) 的 1e-7 分位数');
+})
+
+check('binomial p = 0, p = 1, n = 1 and out-of-support points are exact', () => {
+  const cases = [
+    // backend, x, expected pdf, cdf, upperTail, twoSided
+    [{ n: 5, p: 0 }, 0, 1, 1, 1, 1],
+    [{ n: 5, p: 0 }, 1, 0, 1, 0, 0],
+    [{ n: 5, p: 1 }, 5, 1, 1, 1, 1],
+    [{ n: 5, p: 1 }, 4, 0, 0, 1, 0],
+    [{ n: 1, p: 0.5 }, 0, 0.5, 0.5, 1, 1],
+    [{ n: 1, p: 0.5 }, 1, 0.5, 1, 0.5, 1],
+    [{ n: 1, p: 0.5 }, 1.4, 0, 1, 0, 0],
+    [{ n: 1, p: 0.5 }, -0.5, 0, 0, 1, 0],
+    [{ n: 5, p: 0.5 }, 5.5, 0, 1, 0, 0],
+  ];
+  for (const [parameters, x, pdf, cdf, upperTail, twoSided] of cases) {
+    const out = computeDistribution({ distribution: 'binomial', x, ...parameters });
+    const label = `binomial n=${parameters.n} p=${parameters.p} x=${x}`;
+    const exact = parameters.p === 0 || parameters.p === 1 || !Number.isInteger(x);
+    const verify = (actual, expected, what) => {
+      if (exact) assert.equal(actual, expected, `${label} ${what}`);
+      else close(actual, expected, 1e-12, `${label} ${what}`);
+    };
+    verify(out.pdf, pdf, 'pdf');
+    verify(out.cdf, cdf, 'cdf');
+    verify(out.upperTail, upperTail, 'upperTail');
+    verify(out.twoSided, twoSided, 'twoSided');
+  }
+})
+
+check('Poisson mean boundaries are refused or handled with finite values', () => {
+  for (const lambda of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => computeDistribution({ distribution: 'poisson', x: 0, lambda }),
+      /泊松分布要给定均值 λ/,
+      `lambda=${lambda}`,
+    );
+  }
+  const tiny = computeDistribution({ distribution: 'poisson', x: 0, lambda: 1e-10 });
+  close(tiny.pdf, Math.exp(-1e-10), 1e-15, 'λ=1e-10 时 P(X=0)');
+  close(tiny.cdf, Math.exp(-1e-10), 1e-15, 'λ=1e-10 时 P(X≤0)');
+  const tinyOne = computeDistribution({ distribution: 'poisson', x: 1, lambda: 1e-10 });
+  close(tinyOne.pdf, 1e-10 * Math.exp(-1e-10), 1e-22, 'λ=1e-10 时 P(X=1)');
+  const large = computeDistribution({ distribution: 'poisson', x: 100, lambda: 100 });
+  assert.ok(Number.isFinite(large.pdf) && Number.isFinite(large.cdf));
+  assert.ok(large.cdf > 0.5 && large.cdf <= 1, `P(X ≤ 100 | λ=100) = ${large.cdf}`);
+})
+
+check('t quantiles stay accurate when df is in the millions or beyond', () => {
+  const thousand = computeDistribution({ distribution: 't', x: 0, df1: 1000, probability: 0.975 }).quantile;
+  close(thousand, 1.962339, 2e-4, 't(1000) 的 0.975 分位数');
+  const million = computeDistribution({ distribution: 't', x: 0, df1: 1e6, probability: 0.975 }).quantile;
+  close(million, 1.9599663569, 1e-6, 't(1e6) 的 0.975 分位数');
+  const millionLow = computeDistribution({ distribution: 't', x: 0, df1: 1e6, probability: 0.499999 }).quantile;
+  close(millionLow, -2.5066289008e-6, 1e-9, 't(1e6) 的 0.499999 分位数');
+  const huge = computeDistribution({ distribution: 't', x: 0, df1: 1e16, probability: 0.025 });
+  close(huge.quantile, -1.959963984540054, 1e-9, 't(1e16) 的 0.025 分位数');
+  assert.ok(huge.notes.some((note) => note.includes('正态近似')), 'the note states the normal approximation');
+  const absurd = computeDistribution({ distribution: 't', x: 1.96, df1: 1e300, probability: 0.975 });
+  close(absurd.cdf, 0.9750021049, 1e-8, 't(1e300) 的 CDF(1.96)');
+  close(absurd.quantile, 1.959963984540054, 1e-9, 't(1e300) 的 0.975 分位数');
+  assert.ok(Number.isFinite(absurd.pdf));
+})
+
 process.stdout.write(`\n${checks} checks in test/distributions.mjs\n`);
 if (process.exitCode) process.stdout.write('failures above\n');

@@ -19,6 +19,7 @@ import {
   hessian,
   logLikelihood,
 } from '../lib/ordinal.js'
+import { computeMultinomial } from '../lib/multinomial.js'
 
 let checks = 0
 const check = (name, fn) => {
@@ -222,4 +223,79 @@ check('missing values drop whole cases, and the reasons are named', () => {
   )
 })
 
-console.log(checks === 9 ? `${checks} ordinal checks` : `${checks} ordinal checks (expected 8)`)
+check('goodness of fit uses covariate-pattern totals and the residual df subtracts thresholds', () => {
+  const rows = []
+  const patternCounts = {
+    1: [4, 3, 1, 0],
+    2: [3, 3, 2, 0],
+    3: [2, 3, 2, 1],
+    4: [1, 2, 3, 2],
+  }
+  for (const [x, counts] of Object.entries(patternCounts)) {
+    counts.forEach((count, category) => {
+      for (let index = 0; index < count; index += 1) rows.push([category + 1, Number(x)])
+    })
+  }
+  const result = computeOrdinal(dataset([['y', 'numeric'], ['x', 'numeric']], rows), {
+    dependent: 'y',
+    independents: ['x'],
+  })
+  const { thresholds, coefficients, residualDf } = result.model
+  assert.equal(result.model.converged, true)
+  assert.equal(result.model.separated, false)
+  assert.equal(residualDf, 8, '4 patterns × 3 free cells − 3 thresholds − 1 slope')
+  assert.ok(result.model.pearson >= 0)
+  assert.ok(result.model.deviance >= 0, `deviance must not be negative: ${result.model.deviance}`)
+  assert.ok(result.model.pearsonP > 0 && result.model.pearsonP <= 1)
+  assert.ok(result.model.devianceP > 0 && result.model.devianceP <= 1)
+  const expit = (value) => 1 / (1 + Math.exp(-value))
+  let pearson = 0
+  let deviance = 0
+  for (const [x, counts] of Object.entries(patternCounts)) {
+    const z = coefficients[0] * Number(x)
+    const gamma = [0, ...thresholds.map((threshold) => expit(threshold - z)), 1]
+    const total = counts.reduce((sum, value) => sum + value, 0)
+    counts.forEach((seen, category) => {
+      const expected = (gamma[category + 1] - gamma[category]) * total
+      pearson += (seen - expected) ** 2 / expected
+      if (seen > 0) deviance += 2 * seen * Math.log(seen / expected)
+    })
+  }
+  assert.ok(Math.abs(result.model.pearson - pearson) < 1e-9, `pearson ${result.model.pearson} vs ${pearson}`)
+  assert.ok(Math.abs(result.model.deviance - deviance) < 1e-9, `deviance ${result.model.deviance} vs ${deviance}`)
+})
+
+check('goodness of fit with no residual degrees of freedom reports no p value', () => {
+  const rows = []
+  const patterns = [[[2, 1, 1], [1, 0]], [[1, 2, 1], [0, 1]]]
+  for (const [counts, x] of patterns) {
+    counts.forEach((count, category) => {
+      for (let index = 0; index < count; index += 1) rows.push([category + 1, ...x])
+    })
+  }
+  const result = computeOrdinal(dataset([['y', 'numeric'], ['x1', 'numeric'], ['x2', 'numeric']], rows), {
+    dependent: 'y',
+    independents: ['x1', 'x2'],
+  })
+  assert.equal((2 - 1) * (3 - 1) - 2, 0)
+  assert.equal(result.model.residualDf, null, 'df = 0 is not forced to 1')
+  assert.equal(result.model.pearsonP, null)
+  assert.equal(result.model.devianceP, null)
+  assert.ok(result.model.deviance >= 0)
+})
+
+check('the parallel-lines test compares the same complete cases as the ordinal model', () => {
+  const rows = [...crossed, [2, null]]
+  const result = computeOrdinal(dataset([['y', 'numeric'], ['x', 'numeric']], rows), {
+    dependent: 'y',
+    independents: ['x'],
+  })
+  assert.equal(result.model.cases, crossed.length)
+  assert.ok(result.model.parallel)
+  const complete = dataset([['y', 'numeric'], ['x', 'numeric']], crossed)
+  const free = computeMultinomial(complete, { dependent: 'y', independents: ['x'] })
+  assert.equal(free.model.cases, result.model.cases)
+  assert.ok(Math.abs(result.model.parallel.statistic - 2 * (free.model.logLikelihood - result.model.logLikelihood)) < 1e-9)
+})
+
+console.log(`${checks} ordinal checks`)
