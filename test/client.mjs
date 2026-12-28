@@ -411,6 +411,7 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
   const uploads = []
   const opened = []
   let uploadMode = 'ok'
+  let uploadGate = null
   const dropPanelState = {
     id: 'session-drop', version: '1.2.3',
     engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
@@ -423,7 +424,8 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     if (target.includes('api/upload')) {
       const body = JSON.parse(String(options?.body ?? '{}'))
       uploads.push(body)
-      if (uploadMode === 'error') {
+      if (uploadGate) await uploadGate
+      if (uploadMode === 'error' || (uploadMode === 'fail-bad' && body.name === 'bad.sav')) {
         return { ok: false, status: 500, text: async () => JSON.stringify({ ok: false, error: '磁盘已满' }) }
       }
       if (uploadMode === 'no-path') {
@@ -442,7 +444,8 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
   }
   globalThis.fetch = window.fetch
   dropService.openResource = (address, options) => { opened.push({ address, options }) }
-  dropService.mounted = { getSnapshot: () => 'session-mounted' }
+  let mountedSession = 'session-drop'
+  dropService.mounted = { getSnapshot: () => mountedSession }
 
   const rightbar = window.document.createElement('div')
   rightbar.setAttribute('data-sidebar-right-session', 'session-drop')
@@ -646,6 +649,7 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     assert.match(toastText(), /上传失败：磁盘已满/, 'an upload error shows the host message')
     uploadMode = 'ok'
 
+    mountedSession = 'session-mounted'
     const panelOver = dropEvent('dragover', [])
     panelZone.dispatchEvent(panelOver.event)
     assert.equal(panelOver.event.defaultPrevented, true, 'data-sidebar-right-panel is a drop container')
@@ -667,6 +671,7 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     assert.equal(uploads.length, 9)
     assert.equal(uploads[8].sessionId, 'session-mounted', 'the mounted fallback also serves data-rightbar-col')
     assert.equal(opened.length, 7)
+    mountedSession = 'session-drop'
 
     const preventedDrop = dropEvent('drop', [makeFile('blocked.sav')])
     preventedDrop.event.preventDefault()
@@ -712,6 +717,61 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     assert.equal(uploads.length, 9, 'an .sps drop in the right bar is not uploaded as a dataset')
     assert.equal(realPanel.querySelector('.ap-drop'), null, 'the blue drop overlay does not stick after a rejected .sps drop')
     assert.match(toastText(), /只支持 \.sav \/ \.por \/ \.sys \/ \.dta 数据文件/)
+
+    // F-06: a visible dialog blocks the right-bar drop; closing restores it;
+    // a hidden keepMounted dialog does not block.
+    const openSettingsDialog = async (label) => {
+      const menu = [...mountedHost.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '设置')
+      assert.ok(menu, 'the mounted right-bar panel has a 设置 menu')
+      await act(async () => { menu.click(); await new Promise((resolve) => setTimeout(resolve, 20)) })
+      const item = [...mountedHost.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.trim() === label)
+      assert.ok(item, 'the 设置 menu offers ' + label)
+      await act(async () => { item.click(); await new Promise((resolve) => setTimeout(resolve, 40)) })
+    }
+    await openSettingsDialog('反馈…')
+    const mask = mountedHost.querySelector('.ap-modal-mask')
+    assert.ok(mask, 'the feedback dialog is mounted inside the right-bar panel')
+    const uploadsAtModal = uploads.length
+    const openedAtModal = opened.length
+    const maskEnter = dropEvent('dragenter', [makeFile('behind.sav')])
+    await act(async () => { mask.dispatchEvent(maskEnter.event); await new Promise((resolve) => setTimeout(resolve, 20)) })
+    assert.equal(maskEnter.event.defaultPrevented, false, 'a file drag over a visible modal is not claimed by the panel')
+    assert.equal(mountedHost.querySelector('.ap-drop'), null, 'the modal does not arm the panel overlay')
+    const maskDrop = dropEvent('drop', [makeFile('behind.sav')])
+    await act(async () => { mask.dispatchEvent(maskDrop.event); await new Promise((resolve) => setTimeout(resolve, 40)) })
+    assert.equal(maskDrop.event.defaultPrevented, false, 'a file drop on a visible modal is left to the host guard')
+    assert.equal(uploads.length, uploadsAtModal, 'a modal blocks the right-bar upload')
+    assert.equal(opened.length, openedAtModal, 'a modal opens no tab')
+    await act(async () => {
+      window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    })
+    assert.equal(mountedHost.querySelector('.ap-modal-mask'), null, 'Escape closes the feedback dialog')
+    const restoredDrop = dropEvent('drop', [makeFile('recovered.sav')])
+    zone.dispatchEvent(restoredDrop.event)
+    await flush()
+    assert.equal(restoredDrop.event.defaultPrevented, true, 'the same drop is claimed again after closing the dialog')
+    assert.equal(uploads.length, uploadsAtModal + 1, 'the drop uploads after closing the dialog')
+    assert.equal(opened.length, openedAtModal + 1, 'the drop opens a tab after closing the dialog')
+    await openSettingsDialog('关于本插件…')
+    assert.ok(mountedHost.querySelector('.ap-modal-mask'), 'the about dialog is open')
+    const uploadsAtHidden = uploads.length
+    const openedAtHidden = opened.length
+    mountedHost.hidden = true
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
+    const hiddenModalDrop = dropEvent('drop', [makeFile('while-hidden.sav')])
+    zone.dispatchEvent(hiddenModalDrop.event)
+    await flush()
+    assert.equal(hiddenModalDrop.event.defaultPrevented, true, 'a hidden keepMounted dialog does not block a drop')
+    assert.equal(uploads.length, uploadsAtHidden + 1, 'the drop uploads while the old dialog is hidden')
+    assert.equal(opened.length, openedAtHidden + 1, 'the drop opens a tab while the old dialog is hidden')
+    mountedHost.hidden = false
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)) })
+    await act(async () => {
+      window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    })
+    assert.equal(mountedHost.querySelector('.ap-modal-mask'), null, 'the restored dialog closes normally')
     await act(async () => { mountedRoot.unmount() })
     mountedHost.remove()
 
@@ -721,11 +781,240 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     zone.dispatchEvent(noServiceDrop.event)
     await flush()
     assert.equal(noServiceDrop.event.defaultPrevented, false, 'without sidebarRight the drop is not claimed')
-    assert.equal(uploads.length, 9)
+    assert.equal(uploads.length, uploadsAtHidden + 1)
     dropService.openResource = openResourceFn
 
+    // F-05: mixed drops and multi-file failures surface every outcome in one
+    // summary; consecutive drops keep independent notices and timers.
+    window.document.querySelectorAll('.ap-drop-toast').forEach((node) => node.remove())
+    const uploadsBeforeMixed = uploads.length
+    const openedBeforeMixed = opened.length
+    const mixedDrop = dropEvent('drop', [makeFile('a.sav'), makeFile('notes.txt')])
+    zone.dispatchEvent(mixedDrop.event)
+    await flush()
+    assert.equal(uploads.length, uploadsBeforeMixed + 1, 'only the data file of a mixed drop is uploaded')
+    assert.equal(opened.length, openedBeforeMixed + 1, 'the data file opens a tab')
+    assert.match(toastText(), /a\.sav/, 'the mixed summary names the imported file')
+    assert.match(toastText(), /notes\.txt/, 'the mixed summary names the skipped file')
+    assert.match(toastText(), /已跳过 notes\.txt/, 'the mixed summary says the file was skipped')
+    assert.match(toastText(), /只支持 \.sav \/ \.por \/ \.sys \/ \.dta 数据文件/, 'the mixed summary keeps the supported-format hint')
+    assert.equal(window.document.querySelectorAll('.ap-drop-toast').length, 1, 'a mixed drop leaves one combined notice and no empty toast')
+
+    uploadMode = 'fail-bad'
+    const uploadsBeforePartial = uploads.length
+    const openedBeforePartial = opened.length
+    const partialDrop = dropEvent('drop', [makeFile('bad.sav'), makeFile('good.sav')])
+    zone.dispatchEvent(partialDrop.event)
+    await flush()
+    assert.equal(uploads.length, uploadsBeforePartial + 2, 'every data file is attempted')
+    assert.equal(opened.length, openedBeforePartial + 1, 'the later file still opens after an earlier failure')
+    assert.match(toastText(), /上传失败/, 'the summary shows the failure')
+    assert.match(toastText(), /磁盘已满/, 'the failure carries the host message')
+    assert.match(toastText(), /bad\.sav/, 'the failure names the failed file')
+    assert.match(toastText(), /good\.sav/, 'the summary still names the opened file')
+    uploadMode = 'ok'
+
+    window.document.querySelectorAll('.ap-drop-toast').forEach((node) => node.remove())
+    // L-01: a Files drag with no files claims the drop but leaves no empty notice.
+    const uploadsBeforeEmpty = uploads.length
+    const openedBeforeEmpty = opened.length
+    const emptyFilesDrop = dropEvent('drop', [], ['Files'])
+    zone.dispatchEvent(emptyFilesDrop.event)
+    await flush()
+    assert.equal(emptyFilesDrop.event.defaultPrevented, true, 'an empty Files drop is still claimed')
+    assert.equal(uploads.length, uploadsBeforeEmpty, 'an empty Files drop uploads nothing')
+    assert.equal(opened.length, openedBeforeEmpty, 'an empty Files drop opens no tab')
+    assert.equal(window.document.querySelectorAll('.ap-drop-toast').length, 0, 'an empty Files drop leaves no empty notice')
+    const realSetTimeout = globalThis.setTimeout
+    const realClearTimeout = globalThis.clearTimeout
+    let fakeTimerId = 900000
+    const longTimers = new Map()
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      if (ms === 5000) {
+        const id = fakeTimerId += 1
+        longTimers.set(id, fn)
+        return id
+      }
+      return realSetTimeout(fn, ms, ...rest)
+    }
+    globalThis.clearTimeout = (id) => {
+      if (longTimers.has(id)) longTimers.delete(id)
+      else realClearTimeout(id)
+    }
+    try {
+      const dropOne = dropEvent('drop', [makeFile('one.sav')])
+      zone.dispatchEvent(dropOne.event)
+      await flush()
+      const nodeOne = window.document.querySelector('.ap-drop-toast')
+      assert.match(nodeOne?.textContent ?? '', /one\.sav/, 'the first drop names its own file')
+      assert.equal((nodeOne?.textContent ?? '').includes('two.sav'), false, 'the first drop does not mention the next one')
+      const dropTwo = dropEvent('drop', [makeFile('two.sav')])
+      zone.dispatchEvent(dropTwo.event)
+      await flush()
+      const nodes = [...window.document.querySelectorAll('.ap-drop-toast')]
+      assert.equal(nodes.length, 2, 'two consecutive drops keep independent notices')
+      assert.match(nodes[0].textContent, /two\.sav/, 'the newest notice is shown first')
+      assert.equal(nodes[0].textContent.includes('one.sav'), false, 'the newest notice does not inherit the old text')
+      assert.match(nodes[1].textContent, /one\.sav/, 'the older notice keeps its own text')
+      const firstEntry = [...longTimers.values()][0]
+      assert.ok(firstEntry, 'the old toast registered its own timer')
+      firstEntry()
+      assert.equal(window.document.querySelectorAll('.ap-drop-toast').length, 1, 'the old timer removes only its own notice')
+      assert.match(window.document.querySelector('.ap-drop-toast')?.textContent ?? '', /two\.sav/, 'the old timer leaves the newer notice in place')
+    } finally {
+      globalThis.setTimeout = realSetTimeout
+      globalThis.clearTimeout = realClearTimeout
+      window.document.querySelectorAll('.ap-drop-toast').forEach((node) => node.remove())
+    }
+
+    // L-02: stacked notices use the measured height of the notice below them.
+    const toastProto = window.HTMLElement.prototype
+    const originalGetRect = toastProto.getBoundingClientRect
+    const hadOwnGetRect = Object.prototype.hasOwnProperty.call(toastProto, 'getBoundingClientRect')
+    toastProto.getBoundingClientRect = function () {
+      return { height: (this.textContent ?? '').includes('long-summary') ? 132 : 0 }
+    }
+    try {
+      const olderDrop = dropEvent('drop', [makeFile('older.sav')])
+      zone.dispatchEvent(olderDrop.event)
+      await flush()
+      const longDrop = dropEvent('drop', [makeFile('long-summary-name-with-many-details.sav')])
+      zone.dispatchEvent(longDrop.event)
+      await flush()
+      const stacked = [...window.document.querySelectorAll('.ap-drop-toast')]
+      assert.equal(stacked.length, 2, 'two notices are visible at once')
+      assert.match(stacked[0].textContent, /long-summary/, 'the newest notice is the long one')
+      assert.equal(parseFloat(stacked[0].style.bottom), 24, 'the newest notice sits at the base offset')
+      assert.equal(parseFloat(stacked[1].style.bottom), 24 + 132 + 10, 'the older notice is lifted by the measured height of the newer one')
+    } finally {
+      if (hadOwnGetRect) toastProto.getBoundingClientRect = originalGetRect
+      else delete toastProto.getBoundingClientRect
+      window.document.querySelectorAll('.ap-drop-toast').forEach((node) => node.remove())
+    }
+
+    // F-04: a drop captures the session (and its cwd); a session switch during
+    // the upload must not open the tab in the other session.
+    ctx.sessions = {
+      list: {
+        getSnapshot: () => ({
+          byId: {
+            'session-drop': { cwd: '/work/drop-cwd' },
+            'session-B': { cwd: '/work/b-cwd' },
+            'session-other': { cwd: '/work/other-cwd' },
+          },
+        }),
+      },
+    }
+    const otherHost = window.document.createElement('div')
+    otherHost.hidden = true
+    window.document.body.appendChild(otherHost)
+    const otherRoot = createRoot(otherHost)
+    await act(async () => {
+      otherRoot.render(React.createElement(tabDefinition.component, {
+        ...props, ctx, scope: { sessionId: 'session-other', cwd: '/work/other-cwd' }, tab: null,
+      }))
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+    let releaseSlow
+    uploadGate = new Promise((resolve) => { releaseSlow = resolve })
+    const uploadsBeforeSlow = uploads.length
+    const openedBeforeSlow = opened.length
+    const slowDrop = dropEvent('drop', [makeFile('slow.sav')])
+    zone.dispatchEvent(slowDrop.event)
+    await flush()
+    assert.equal(uploads.length, uploadsBeforeSlow + 1, 'the slow upload started')
+    assert.equal(uploads.at(-1).sessionId, 'session-drop', 'the upload targets the captured session')
+    assert.equal(uploads.at(-1).cwd, '/work/drop-cwd', 'the upload carries the captured session cwd, not another hidden panel cwd')
+    assert.equal(opened.length, openedBeforeSlow, 'the tab waits for the upload')
+    mountedSession = 'session-B'
+    releaseSlow()
+    uploadGate = null
+    await flush()
+    assert.equal(opened.length, openedBeforeSlow, 'a switched session does not receive the old tab')
+    assert.match(toastText(), /slow\.sav/, 'the notice names the uploaded file')
+    assert.match(toastText(), /已上传保存，但未打开标签页/, 'the notice says the file was saved but not opened')
+    assert.match(toastText(), /当前会话已切换/, 'the notice says the session changed')
+    mountedSession = 'session-drop'
+    const normalDrop = dropEvent('drop', [makeFile('normal.sav')])
+    zone.dispatchEvent(normalDrop.event)
+    await flush()
+    assert.equal(opened.length, openedBeforeSlow + 1, 'the drop opens normally while still in the captured session')
+    assert.match(decodeURIComponent(opened.at(-1).address), /normal\.sav$/, 'the opened tab points at the uploaded copy')
+    mountedSession = ''
+    const uploadsBeforeUnknown = uploads.length
+    const openedBeforeUnknown = opened.length
+    const unknownDrop = dropEvent('drop', [makeFile('unknown-session.sav')])
+    zone.dispatchEvent(unknownDrop.event)
+    await flush()
+    assert.equal(uploads.length, uploadsBeforeUnknown + 1, 'an unconfirmed session still uploads to the captured session')
+    assert.equal(uploads.at(-1).sessionId, 'session-drop', 'the upload keeps the captured session id')
+    assert.equal(uploads.at(-1).cwd, '/work/drop-cwd', 'the upload keeps the captured cwd')
+    assert.equal(opened.length, openedBeforeUnknown, 'an empty mounted snapshot does not open a tab in the captured session')
+    assert.match(toastText(), /unknown-session\.sav/, 'the notice names the saved file')
+    assert.match(toastText(), /已上传保存，但未打开标签页/, 'the notice says the file was saved but not opened')
+    assert.match(toastText(), /无法确认当前会话/, 'the notice says the current session could not be confirmed')
+    mountedSession = 'session-drop'
+    const uploadsBeforeThrow = uploads.length
+    const openedBeforeThrow = opened.length
+    const realOpenResource = dropService.openResource
+    dropService.openResource = () => { throw new Error('宿主 require 失败') }
+    try {
+      const throwDrop = dropEvent('drop', [makeFile('open-throws.sav')])
+      zone.dispatchEvent(throwDrop.event)
+      await flush()
+      assert.equal(uploads.length, uploadsBeforeThrow + 1, 'the upload succeeded before openResource threw')
+      assert.equal(opened.length, openedBeforeThrow, 'a throwing openResource opens no tab')
+      assert.match(toastText(), /已上传保存，但未打开标签页/, 'a post-upload open error is saved, not an upload failure')
+      assert.match(toastText(), /open-throws\.sav/, 'the notice names the file whose tab failed to open')
+      assert.match(toastText(), /宿主 require 失败/, 'the open error reason is kept')
+      assert.equal(/上传失败/.test(toastText()), false, 'a post-upload open error is not reported as an upload failure')
+    } finally {
+      dropService.openResource = realOpenResource
+    }
+    await act(async () => { otherRoot.unmount() })
+    otherHost.remove()
+
     assert.ok(ctx.__testEffects.length >= 1, 'the drop listeners are installed through an effect')
-    for (const dispose of ctx.__testEffects.splice(0)) dispose()
+    assert.ok(window.document.querySelectorAll('.ap-drop-toast').length > 0, 'active drop notices exist before dispose')
+    const uploadsAtDispose = uploads.length
+    const openedAtDispose = opened.length
+    let releaseInflight
+    uploadGate = new Promise((resolve) => { releaseInflight = resolve })
+    const disposeSetTimeout = globalThis.setTimeout
+    const disposeClearTimeout = globalThis.clearTimeout
+    let disposeTimerId = 910000
+    const disposeTimers = new Map()
+    globalThis.setTimeout = (fn, ms, ...rest) => {
+      if (ms === 5000) {
+        const id = disposeTimerId += 1
+        disposeTimers.set(id, fn)
+        return id
+      }
+      return disposeSetTimeout(fn, ms, ...rest)
+    }
+    globalThis.clearTimeout = (id) => {
+      if (disposeTimers.has(id)) disposeTimers.delete(id)
+      else disposeClearTimeout(id)
+    }
+    try {
+      const inflightDrop = dropEvent('drop', [makeFile('inflight.sav')])
+      zone.dispatchEvent(inflightDrop.event)
+      await flush()
+      assert.equal(uploads.length, uploadsAtDispose + 1, 'the in-flight upload started before dispose')
+      assert.ok(disposeTimers.size > 0, 'the in-flight notice registered a timer')
+      for (const dispose of ctx.__testEffects.splice(0)) dispose()
+      assert.equal(window.document.querySelectorAll('.ap-drop-toast').length, 0, 'dispose removes every active drop notice')
+      assert.equal(disposeTimers.size, 0, 'dispose clears every active drop notice timer')
+      releaseInflight()
+      uploadGate = null
+      await flush()
+      assert.equal(opened.length, openedAtDispose, 'dispose stops an in-flight drop from opening a tab')
+      assert.equal(window.document.querySelectorAll('.ap-drop-toast').length, 0, 'resolving after dispose does not recreate a notice')
+      assert.equal(toastText(), '', 'no saved-copy notice is left after dispose')
+    } finally {
+      globalThis.setTimeout = disposeSetTimeout
+      globalThis.clearTimeout = disposeClearTimeout
+    }
     const disposedOver = dropEvent('dragover', [makeFile('gone.sav')])
     zone.dispatchEvent(disposedOver.event)
     assert.equal(disposedOver.event.defaultPrevented, false, 'dispose removes the capture dragover listener')
@@ -733,8 +1022,8 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     zone.dispatchEvent(disposedDrop.event)
     await flush()
     assert.equal(disposedDrop.event.defaultPrevented, false, 'dispose removes the capture drop listener')
-    assert.equal(uploads.length, 9, 'a drop after dispose is not uploaded')
-    assert.equal(opened.length, 7)
+    assert.equal(uploads.length, uploadsAtDispose + 1, 'a drop after dispose is not uploaded')
+    assert.equal(opened.length, openedAtDispose)
   } finally {
     if (savedOpenResource === undefined) delete dropService.openResource
     else dropService.openResource = savedOpenResource
@@ -7224,6 +7513,2436 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   window.fetch = savedWindowFetch
   globalThis.fetch = savedGlobalFetch
   console.log('ok  switching documents discards open cell and spare-cell editors without stale writes')
+}
+
+// Client defects #3-#21: component regressions with real DOM interactions.
+{
+  const wait = (ms = 25) => new Promise((resolve) => setTimeout(resolve, ms))
+  const mount = async (type, props) => {
+    const host = window.document.createElement('div')
+    window.document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(React.createElement(type, props)); await wait() })
+    return {
+      host,
+      root,
+      unmount: async () => { await act(async () => { root.unmount() }); host.remove() },
+    }
+  }
+  const setInput = (input, value) => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value)
+  }
+  const baseVar = (name, extra = {}) => ({
+    name, type: 'numeric', label: '', width: 8, decimals: 2, missing: [], measure: 'scale',
+    alignment: 'right', role: 'input', valueLabels: {}, ...extra,
+  })
+
+  // #3: the missing-value column keeps THRU ranges when edited in place.
+  {
+    const updates = []
+    const { host, unmount } = await mount(hooks.VariableGrid, {
+      variables: [baseVar('score', { missing: [{ lo: 90, hi: 99 }] })],
+      onUpdate: (name, patch) => updates.push({ name, patch }),
+    })
+    const row = host.querySelector('tbody tr')
+    const missingCell = row.querySelector('td[data-var-column="missing"]')
+    assert.ok(missingCell, 'the missing column cell is marked for the in-sheet editor')
+    await act(async () => {
+      missingCell.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait()
+    })
+    const editor = missingCell.querySelector('input')
+    assert.ok(editor, 'clicking the missing cell opens the in-sheet editor')
+    assert.equal(editor.placeholder, '90 THRU 99', 'the editor placeholder shows the existing range')
+    setInput(editor, '90 THRU 99 999')
+    await act(async () => {
+      editor.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await wait()
+    })
+    assert.deepEqual(updates.at(-1), { name: 'score', patch: { missing: [{ lo: 90, hi: 99 }, 999] } }, 'the in-sheet editor parses the THRU range instead of splitting it into numbers')
+    const blurInput = missingCell.querySelector('input') ?? row.querySelector('td[data-var-column="missing"] input')
+    assert.ok(blurInput, 'the missing input remains available')
+    setInput(blurInput, '91 THRU 95')
+    await act(async () => {
+      blurInput.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }))
+      await wait()
+    })
+    assert.deepEqual(updates.at(-1).patch.missing, [{ lo: 91, hi: 95 }], 'blur also keeps the range')
+    await unmount()
+    console.log('ok  #3 variable missing-value editor keeps THRU range semantics')
+  }
+
+  // #7: jumpTo only jumps once; onArm reads the latest variables.
+  {
+    const varA = baseVar('a', { label: 'old' })
+    const varB = baseVar('b')
+    const { host, root, unmount } = await mount(hooks.VariableGrid, {
+      variables: [varA, varB], jumpTo: { name: 'b', seq: 1 }, onUpdate: () => {},
+    })
+    let rows = host.querySelectorAll('tbody tr')
+    assert.match(rows[1].className, /ap-var-sel/, 'the jump selects the target row')
+    await act(async () => {
+      rows[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      rows[0].focus()
+      await wait()
+    })
+    assert.match(host.querySelectorAll('tbody tr')[0].className, /ap-var-sel/, 'the user selects another row')
+    const newVars = [baseVar('a', { label: 'new' }), baseVar('b')]
+    await act(async () => {
+      root.render(React.createElement(hooks.VariableGrid, {
+        variables: newVars, jumpTo: { name: 'b', seq: 1 }, onUpdate: () => {},
+      }))
+      await wait()
+    })
+    rows = host.querySelectorAll('tbody tr')
+    assert.match(rows[0].className, /ap-var-sel/, 'a later variables update does not steal the selection back')
+    assert.equal(document.activeElement, rows[0], 'the focus stays on the row the user chose')
+    await act(async () => {
+      const labelCell = rows[0].querySelector('td[data-var-column="label"]')
+      labelCell.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait()
+    })
+    const cellEditor = rows[0].querySelector('td[data-var-column="label"] input')
+    assert.ok(cellEditor, 'clicking the label cell opens the editor')
+    assert.equal(cellEditor.placeholder, 'new', 'the editor placeholder is built from the latest variable props')
+    await unmount()
+    console.log('ok  #7 variable jump does not refocus and key arming sees fresh variables')
+  }
+
+  // #8: partial correlation controls and analysis variables never overlap.
+  {
+    const calls = []
+    const { host, unmount } = await mount(hooks.PartialDialog, {
+      variables: ['a', 'b', 'c'].map((name) => baseVar(name)),
+      defaults: { variables: ['a', 'b'], controls: ['a', 'c'] },
+      onRun: (payload) => calls.push(payload), onClose: () => {},
+    })
+    const left = host.querySelector('.ap-dlg-left')
+    const right = host.querySelectorAll('.ap-dlg-right .ap-dlg-box')[0]
+    const chip = (box, name) => [...box.querySelectorAll('.ap-chip')].find((node) => node.textContent.trim() === name)
+    assert.ok(chip(left, 'a') && chip(left, 'b'), 'the defaults pick the two analysis variables')
+    assert.equal(chip(right, 'a'), undefined, 'a control already chosen as analysis does not appear on the right')
+    assert.match(chip(right, 'c').className, /ap-chip-on/, 'the non-overlapping control stays selected')
+    await act(async () => {
+      chip(left, 'c').dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait()
+    })
+    assert.equal(chip(right, 'c'), undefined, 'choosing a control as an analysis variable removes it from controls')
+    const ok = [...host.querySelectorAll('.ap-modal button')].find((node) => node.textContent.trim() === '确定')
+    assert.ok(ok, 'the dialog has an OK button')
+    await act(async () => {
+      ok.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait()
+    })
+    assert.deepEqual(calls[0].variables, ['a', 'b', 'c'])
+    assert.deepEqual(calls[0].controls, [], 'submitted controls never overlap the analysis variables')
+    await unmount()
+    console.log('ok  #8 partial correlation control and chosen variables stay disjoint')
+  }
+
+  // #12: import wizard column overrides reset when the preview shape changes.
+  {
+    const previewA = {
+      kind: 'delimited', delimiter: ',', hasHeader: true, totalRows: 2, skipRows: 0, skipTailRows: 0,
+      columns: [{ name: 'a', type: 'numeric' }, { name: 'b', type: 'numeric' }],
+      rows: [['1', '2']], notes: [], sheets: [],
+    }
+    const previewB = {
+      ...previewA,
+      columns: [{ name: 'a', type: 'numeric' }, { name: 'b', type: 'numeric' }, { name: 'c', type: 'string' }],
+      rows: [['1', '2', 'x']],
+    }
+    const { host, root, unmount } = await mount(hooks.ImportWizard, {
+      path: '/tmp/import.csv', preview: previewA, previewError: null, busy: false,
+      onClose: () => {}, onPreview: () => {}, onRun: () => {},
+    })
+    let nameInputs = [...host.querySelectorAll('.ap-wiz-name')]
+    let typeSelects = [...host.querySelectorAll('.ap-wiz-type')]
+    assert.equal(nameInputs.length, 2)
+    await act(async () => {
+      setInput(nameInputs[0], 'renamed')
+      nameInputs[0].dispatchEvent(new window.Event('input', { bubbles: true }))
+      typeSelects[0].value = 'string'
+      typeSelects[0].dispatchEvent(new window.Event('change', { bubbles: true }))
+      await wait()
+    })
+    await act(async () => {
+      root.render(React.createElement(hooks.ImportWizard, {
+        path: '/tmp/import.csv', preview: previewB, previewError: null, busy: false,
+        onClose: () => {}, onPreview: () => {}, onRun: () => {},
+      }))
+      await wait()
+    })
+    nameInputs = [...host.querySelectorAll('.ap-wiz-name')]
+    typeSelects = [...host.querySelectorAll('.ap-wiz-type')]
+    assert.deepEqual(nameInputs.map((node) => node.value), ['a', 'b', 'c'], 'stale column names do not carry into the new preview')
+    assert.deepEqual(typeSelects.map((node) => node.value), ['numeric', 'numeric', 'string'], 'stale column types do not carry into shifted columns')
+    await unmount()
+    console.log('ok  #12 import wizard resets names and types when preview columns change')
+  }
+
+  // #13: the t-test group values field still accepts manual values when chips exist.
+  {
+    const calls = []
+    const spec = hooks.ANALYSIS_SPECS.ttest
+    const { host, unmount } = await mount(hooks.AnalysisDialog, {
+      spec,
+      variables: [baseVar('score'), { name: 'grp', type: 'string' }],
+      rows: [[1, 'A'], [2, 'B']],
+      initial: { vars: ['score'], by: 'grp', groups: 'A B' },
+      onRun: (built) => calls.push(built), onClose: () => {},
+    })
+    const valuesInput = host.querySelector('.ap-dlg-values')
+    assert.ok(valuesInput, 'the group values input is always rendered')
+    await act(async () => {
+      setInput(valuesInput, 'C D')
+      valuesInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await wait()
+    })
+    const ok = [...host.querySelectorAll('.ap-modal button')].find((node) => node.textContent.trim() === '确定')
+    assert.ok(ok, 'the analysis dialog has an OK button')
+    await act(async () => {
+      ok.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait()
+    })
+    assert.ok(calls.length === 1, 'OK submits the dialog')
+    assert.match(calls[0].syntax, /T-TEST GROUPS=grp\('C' 'D'\)/, 'manually entered group values outside the loaded rows reach the syntax')
+    await unmount()
+    console.log('ok  #13 analysis values field accepts manual values beyond loaded rows')
+  }
+
+  // #14: completion targets its own syntax editor when two are on the page.
+  {
+    const savedRaf = globalThis.requestAnimationFrame
+    globalThis.requestAnimationFrame = (callback) => setTimeout(callback, 0)
+    try {
+      const TwoEditors = () => {
+        const [first, setFirst] = React.useState('FRE')
+        const [second, setSecond] = React.useState('DES')
+        return hooks.h('div', null,
+          hooks.h('div', { className: 'first-editor' }, hooks.h(hooks.SyntaxEditor, { value: first, onChange: setFirst, variableNames: ['FREQ'] })),
+          hooks.h('div', { className: 'second-editor' }, hooks.h(hooks.SyntaxEditor, { value: second, onChange: setSecond, variableNames: ['DESCRIPTIVES'] })))
+      }
+      const { host, unmount } = await mount(TwoEditors, {})
+      const first = host.querySelector('.first-editor .ap-code-input')
+      const second = host.querySelector('.second-editor .ap-code-input')
+      first.focus()
+      second.focus()
+      second.setSelectionRange(3, 3)
+      await act(async () => {
+        second.dispatchEvent(new window.KeyboardEvent('keydown', { key: ' ', ctrlKey: true, bubbles: true }))
+        await wait()
+      })
+      const item = host.querySelector('.second-editor .ap-complete-item')
+      assert.ok(item, 'the second editor opens its completion list')
+      await act(async () => {
+        item.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true }))
+        await wait(50)
+      })
+      assert.equal(host.querySelector('.second-editor .ap-code-input').value, 'DESCRIPTIVES', 'the completion lands in the second editor')
+      assert.equal(host.querySelector('.first-editor .ap-code-input').value, 'FRE', 'the first editor is untouched')
+      assert.equal(document.activeElement, host.querySelector('.second-editor .ap-code-input'), 'focus stays in the editor that completed')
+      await unmount()
+    } finally {
+      globalThis.requestAnimationFrame = savedRaf
+    }
+    console.log('ok  #14 syntax completion uses its own editor instead of the first on the page')
+  }
+
+  // #15: typing with selected=null but a local grid selection keeps the first character.
+  {
+    const { host, unmount } = await mount(hooks.DataGrid, {
+      variables: [baseVar('score'), { name: 'note', type: 'string' }],
+      rows: [[7, 'n']], rowOffset: 0, total: 1, selected: null, onSelect: () => {},
+      showLabels: false, gridLines: true, widths: {}, onEdit: () => {},
+    })
+    const cell = host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')
+    assert.ok(cell, 'the grid draws the cell')
+    await act(async () => {
+      cell.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait()
+    })
+    const wrap = host.querySelector('.ap-grid-wrap')
+    await act(async () => {
+      wrap.dispatchEvent(new window.KeyboardEvent('keydown', { key: '5', bubbles: true }))
+      await wait()
+    })
+    const editor = host.querySelector('.ap-grid .ap-cell-input')
+    assert.ok(editor, 'typing with a local selection opens the cell editor')
+    assert.equal(editor.value, '5', 'the first typed character seeds the editor instead of the old cell value')
+    await unmount()
+    console.log('ok  #15 typing with selected=null and local selection keeps the first character')
+  }
+
+  // #20: html-only tables produce matrices for export and search.
+  {
+    const html = '<table><caption>HTML 表</caption><tr><th>组</th><th>N</th></tr><tr><td>A</td><td>12</td></tr></table>'
+    assert.deepEqual(hooks.htmlTableMatrix(html), [['组', 'N'], ['A', '12']])
+    assert.deepEqual(hooks.tableMatrixOf({ kind: 'table', table: { html } }), [['组', 'N'], ['A', '12']])
+    assert.deepEqual(hooks.tableMatrixOf({ kind: 'image', title: '图' }), [])
+    console.log('ok  #20 html-only output tables yield a CSV matrix while image items do not')
+  }
+
+  // #9: API timeout follows the configured run timeout and covers body reads.
+  {
+    assert.equal(hooks.apiTimeoutMs({}), 180000)
+    assert.equal(hooks.apiTimeoutMs({ timeoutMs: 120000 }), 180000)
+    assert.equal(hooks.apiTimeoutMs({ timeoutMs: 600000 }), 630000)
+    const savedSetTimeout = globalThis.setTimeout
+    const savedWindowFetch = window.fetch
+    const savedGlobalFetch = globalThis.fetch
+    const delays = []
+    let signalSeen = null
+    globalThis.setTimeout = (callback, delay, ...args) => {
+      delays.push(delay)
+      return savedSetTimeout(callback, delay === 630000 ? 10 : Math.min(Number(delay) || 0, 5), ...args)
+    }
+    const hangingFetch = async (url, init) => {
+      signalSeen = init?.signal
+      return {
+        ok: true, status: 200,
+        text: () => new Promise((resolve, reject) => {
+          const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          if (init?.signal?.aborted) abort()
+          else init?.signal?.addEventListener('abort', abort)
+        }),
+      }
+    }
+    window.fetch = hangingFetch
+    globalThis.fetch = hangingFetch
+    try {
+      await assert.rejects(
+        () => hooks.apiRequest({ ...hooks.createApiScope(), timeoutMs: 600000 }, 'api/run', { sessionId: 's' }),
+        /请求超时（630 秒没有回复）/, 'the API deadline follows the 600s run timeout plus margin',
+      )
+      assert.equal(signalSeen?.aborted, true, 'a stalled response body is aborted too')
+      assert.ok(delays.includes(630000), 'the timer uses the configured run timeout')
+    } finally {
+      globalThis.setTimeout = savedSetTimeout
+      window.fetch = savedWindowFetch
+      globalThis.fetch = savedGlobalFetch
+    }
+    console.log('ok  #9 API timeout uses the configured run timeout and guards body reads')
+  }
+}
+
+// Output, clipboard and grid regressions.
+{
+  const wait = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms))
+  const mount = async (type, props) => {
+    const host = window.document.createElement('div')
+    window.document.body.appendChild(host)
+    const root = createRoot(host)
+    await act(async () => { root.render(React.createElement(type, props)); await wait() })
+    return {
+      host,
+      root,
+      unmount: async () => { await act(async () => { root.unmount() }); host.remove() },
+    }
+  }
+  const baseVar = (name, extra = {}) => ({
+    name, type: 'numeric', label: '', width: 8, decimals: 2, missing: [], measure: 'scale',
+    alignment: 'right', role: 'input', valueLabels: {}, ...extra,
+  })
+
+  // #11: a chart single click delays zoom; a double click opens the editor without the zoom modal.
+  {
+    const edits = []
+    const items = [{ id: 'img1', kind: 'image', title: '图一', alt: '图一', runId: 'run-img-1', artifactUrl: '/tmp/chart.png' }]
+    const { host, unmount } = await mount(hooks.OutputDoc, {
+      items, state: { items }, onRemove: () => {}, onEditChart: (chart) => edits.push(chart),
+    })
+    const button = host.querySelector('.ap-chart-button')
+    assert.ok(button, 'the chart button renders')
+    await act(async () => {
+      button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(300)
+    })
+    assert.ok(host.querySelector('.ap-modal'), 'a single click opens the zoom modal after the delay')
+    const close = [...host.querySelectorAll('.ap-modal button')].find((node) => node.textContent.trim() === '关闭')
+    assert.ok(close, 'the zoom modal has a close button')
+    await act(async () => {
+      close.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(30)
+    })
+    assert.equal(host.querySelector('.ap-modal'), null, 'closing the zoom modal removes it')
+    await act(async () => {
+      button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      button.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+      await wait(320)
+    })
+    assert.equal(edits.length, 1, 'double click opens the chart editor once')
+    assert.equal(edits[0].runId, 'run-img-1')
+    assert.equal(host.querySelector('.ap-modal'), null, 'double click does not leave the zoom modal behind')
+    await unmount()
+    console.log('ok  #11 chart double click opens only the chart editor')
+  }
+
+  // #16: the numeric-cell scan runs when the output content changes, not on every render.
+  {
+    const html = '<table><tr><th>组</th><th>N</th></tr><tr><td>A</td><td>12</td></tr></table>'
+    const items = [{ id: 't1', kind: 'table', title: '表', table: { html } }]
+    const originalQuery = window.Element.prototype.querySelectorAll
+    let tdScans = 0
+    window.Element.prototype.querySelectorAll = function patchedQuery(selector) {
+      if (selector === 'td') tdScans += 1
+      return originalQuery.call(this, selector)
+    }
+    try {
+      const { host, root, unmount } = await mount(hooks.OutputDoc, {
+        items, state: { items }, onRemove: () => {}, onEditChart: () => {},
+      })
+      const scansAfterMount = tdScans
+      assert.ok(scansAfterMount >= 1, 'mount scans cells once')
+      await act(async () => {
+        root.render(React.createElement(hooks.OutputDoc, { items, state: { items }, onRemove: () => {}, onEditChart: () => {} }))
+        await wait()
+      })
+      assert.equal(tdScans, scansAfterMount, 'a rerender with the same items does not rescan every td')
+      await act(async () => {
+        root.render(React.createElement(hooks.OutputDoc, {
+          items: [{ ...items[0], title: '新表' }],
+          state: { items }, onRemove: () => {}, onEditChart: () => {},
+        }))
+        await wait()
+      })
+      assert.ok(tdScans > scansAfterMount, 'changed items trigger a fresh scan')
+      assert.ok(host.querySelector('td.ap-num'), 'numeric cells still get their alignment class')
+      await unmount()
+    } finally {
+      window.Element.prototype.querySelectorAll = originalQuery
+    }
+    console.log('ok  #16 output table numeric-cell scan runs only when content changes')
+  }
+
+  // #21 / #10: clipboard paste expands with the host's V<n> names and reports denied reads.
+  {
+    const savedClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+    const pastes = []
+    const notices = []
+    const { host, unmount } = await mount(hooks.DataGrid, {
+      variables: [baseVar('a'), baseVar('V3')],
+      rows: [[1, 2]], rowOffset: 0, total: 1, selected: null, onSelect: () => {},
+      showLabels: false, gridLines: true, widths: {}, onEdit: () => {},
+      onPaste: (cells, options) => pastes.push({ cells, options }),
+      onNotify: (message) => notices.push(message),
+    })
+    const cell = host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')
+    const wrap = host.querySelector('.ap-grid-wrap')
+    await act(async () => {
+      cell.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait()
+    })
+    const pasteWith = async (clipboard) => {
+      Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: clipboard })
+      await act(async () => {
+        wrap.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }))
+        await wait(40)
+      })
+    }
+    await pasteWith({ readText: async () => '1\t2\t3', read: async () => [] })
+    assert.equal(pastes.length, 1, 'Ctrl+V calls onPaste once')
+    assert.deepEqual(pastes[0].cells.map((entry) => entry.variable), ['a', 'V3', 'V4'], 'expanded columns use the host V<n> naming and skip a taken name')
+    assert.deepEqual(pastes[0].cells.map((entry) => entry.value), ['1', '2', '3'])
+    assert.equal(pastes[0].cells.some((entry) => String(entry.variable).includes('\u0000')), false, 'no sentinel variable names are sent')
+    assert.equal(pastes[0].options.extend, true, 'pasting past the last column asks the host to extend')
+    await pasteWith({ readText: async () => { throw new Error('denied') } })
+    assert.ok(notices.at(-1).includes('浏览器没给读剪贴板的权限'), 'a denied clipboard read shows the existing hint')
+    await pasteWith({
+      readText: async () => '7\t8\t9',
+      read: async () => [{ types: ['text/html'], getType: async () => { throw new Error('no html') } }],
+    })
+    assert.equal(pastes.at(-1).cells.length, 3, 'a failed HTML table read falls back to the plain-text grid')
+    assert.deepEqual(pastes.at(-1).cells.map((entry) => entry.value), ['7', '8', '9'])
+    if (savedClipboard) Object.defineProperty(window.navigator, 'clipboard', savedClipboard)
+    else delete window.navigator.clipboard
+    await unmount()
+    console.log('ok  #21/#10 clipboard paste predicts V<n> names and reports denied reads')
+  }
+}
+
+// App-level handler regressions: variable delete array, labels error, command finder error.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-a'
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/core-a.sav', name: 'core-a.sav', caseCount: 2, dirty: false,
+      variables: [
+        { name: 'score', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] },
+        { name: 'note', label: '', type: 'string', width: 8, decimals: 0, measure: 'nominal', alignment: 'left', role: 'input', valueLabels: {}, missing: [] },
+      ],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  const rows = [[1, 'x'], [2, 'y']]
+  const variableCalls = []
+  let failLabels = true
+  const snap = () => ({ ...state, dataset: { ...state.dataset, variables: [...state.dataset.variables] } })
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'state' || action === 'active') return answer({ ok: true, state: snap() })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state.signal })
+    if (action === 'rows') {
+      const offset = Number(body?.offset) || 0
+      const limit = Number(body?.limit) || 500
+      return answer({ ok: true, page: { rows: rows.slice(offset, offset + limit).map((row) => [...row]), total: rows.length, offset } })
+    }
+    if (action === 'variable') {
+      variableCalls.push({ ...body })
+      if (body.action === 'delete') {
+        state.dataset.variables = state.dataset.variables.filter((entry) => entry.name !== body.name)
+        state.revision += 1
+        return answer({ ok: true, state: snap(), result: {} })
+      }
+      if (body.action === 'update' && body.patch?.valueLabels) {
+        if (failLabels) return answer({ ok: false, error: '标签写入失败' })
+        state.revision += 1
+        return answer({ ok: true, state: snap(), result: {} })
+      }
+      return answer({ ok: true, state: snap(), result: {} })
+    }
+    if (action === 'new') return answer({ ok: false, error: '新建失败' })
+    return answer({ ok: true, state: snap(), result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const click = async (node, ms = 40) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, {
+        ...props, scope: { sessionId, cwd: '/tmp' }, tab: null,
+      }))
+      await wait(160)
+    })
+    const variableTab = [...host.querySelectorAll('.ap-view-tab')].find((node) => node.textContent === '变量视图')
+    await click(variableTab)
+    const varRows = () => [...host.querySelectorAll('tbody tr')].filter((node) => !node.className.includes('ap-var-new'))
+    assert.equal(varRows().length, 2, 'the variable grid lists both variables')
+    const labelsButton = [...varRows()[0].querySelectorAll('button')].find((node) => node.textContent.trim() === '编辑…')
+    await click(labelsButton)
+    const modal = host.querySelector('.ap-modal')
+    assert.ok(modal, 'the labels dialog opens')
+    const area = modal.querySelector('textarea')
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(area, '1=one')
+    await act(async () => {
+      area.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await wait(20)
+    })
+    const okButton = [...modal.querySelectorAll('button')].find((node) => node.textContent.trim() === '确定')
+    await click(okButton, 80)
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /标签写入失败/, 'a labels write failure shows a toast')
+    assert.ok(host.querySelector('.ap-modal'), 'the labels dialog stays open so the edit is not lost')
+    const cancelButton = [...host.querySelectorAll('.ap-modal button')].find((node) => node.textContent.trim() === '取消')
+    await click(cancelButton)
+    assert.equal(host.querySelector('.ap-modal'), null, 'cancel closes the labels dialog')
+
+    const helpMenu = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '帮助')
+    await click(helpMenu, 30)
+    const finderEntry = [...host.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.includes('查找过程'))
+    await click(finderEntry, 40)
+    const finderInput = host.querySelector('.ap-finder-input')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(finderInput, '新建数据')
+    await act(async () => {
+      finderInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await wait(40)
+    })
+    const finderRow = host.querySelector('.ap-finder-row')
+    assert.ok(finderRow, 'the command finder lists the matching command')
+    await click(finderRow, 100)
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /新建失败/, 'a command finder action failure is caught and shown')
+
+    const rowsNow = varRows()
+    await click(rowsNow[0], 20)
+    await act(async () => {
+      rowsNow[1].dispatchEvent(new window.MouseEvent('click', { bubbles: true, shiftKey: true }))
+      await wait(30)
+    })
+    await act(async () => {
+      rowsNow[1].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))
+      await wait(180)
+    })
+    const deletes = variableCalls.filter((call) => call.action === 'delete')
+    assert.deepEqual(deletes.map((call) => call.name), ['score', 'note'], 'Delete on a multi-variable selection deletes each variable separately')
+    assert.equal(state.dataset.variables.length, 0, 'both selected variables are deleted')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  #4/#10 variable multi-delete, labels error and command finder error')
+}
+
+// #5: paste patches by variable type and conflicts use the conflict dialog.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const savedClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-paste'
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/core-paste.sav', name: 'core-paste.sav', caseCount: 1, dirty: false,
+      variables: [
+        { name: 'score', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] },
+        { name: 'note', label: '', type: 'string', width: 8, decimals: 0, measure: 'nominal', alignment: 'left', role: 'input', valueLabels: {}, missing: [] },
+      ],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  const rows = [[7, 'n']]
+  const pasteCalls = []
+  let conflictPaste = false
+  const snap = () => ({ ...state, dataset: { ...state.dataset, variables: [...state.dataset.variables, ...[]] } })
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'state' || action === 'active') return answer({ ok: true, state: snap() })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state.signal })
+    if (action === 'rows') return answer({ ok: true, page: { rows: rows.map((row) => [...row]), total: rows.length, offset: 0 } })
+    if (action === 'paste') {
+      pasteCalls.push(body)
+      if (conflictPaste) {
+        return answer({ ok: false, error: '版本冲突', conflict: { lastWriter: 'other-window', expected: 1, actual: 2 }, state: snap() })
+      }
+      state.revision += 1
+      state.lastWriter = body.writer
+      for (const entry of body.cells) {
+        const column = state.dataset.variables.findIndex((variable) => variable.name === entry.variable)
+        if (rows[entry.row] && column >= 0) rows[entry.row][column] = entry.variable === 'score' ? Number(entry.value) : entry.value
+      }
+      return answer({ ok: true, state: snap(), result: { updated: body.cells.length, addedCases: 0, addedVariables: 0 } })
+    }
+    return answer({ ok: true, state: snap(), result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, {
+        ...props, scope: { sessionId, cwd: '/tmp' }, tab: null,
+      }))
+      await wait(160)
+    })
+    const cell = host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')
+    assert.ok(cell && cell.textContent.trim() === '7', 'the numeric cell renders before paste')
+    const wrap = host.querySelector('.ap-grid-wrap')
+    const pasteText = async (text) => {
+      Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: { readText: async () => text, read: async () => [] } })
+      await act(async () => {
+        wrap.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true }))
+        await wait(100)
+      })
+    }
+    await act(async () => {
+      cell.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(30)
+    })
+    await pasteText('3.50')
+    assert.equal(pasteCalls.length, 1, 'the first paste calls api/paste')
+    assert.equal(pasteCalls[0].cells[0].value, '3.50', 'the request carries the raw pasted text')
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]').textContent.trim(), '3.5', 'the patched local cell is coerced to a number before display')
+    conflictPaste = true
+    await pasteText('9')
+    const modal = host.querySelector('.ap-modal')
+    assert.ok(modal, 'a paste conflict opens the conflict dialog')
+    assert.match(modal.textContent, /这次修改没有写入/, 'the conflict dialog explains the refused write')
+    const close = [...modal.querySelectorAll('button')].find((node) => node.textContent.includes('关闭（放弃'))
+    await act(async () => {
+      close.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(80)
+    })
+  } finally {
+    if (savedClipboard) Object.defineProperty(window.navigator, 'clipboard', savedClipboard)
+    else delete window.navigator.clipboard
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  #5 paste patches coerced values and routes conflicts to the conflict dialog')
+}
+
+// #6 / #18: appending a case uses one atomic paste extend and keeps the page offset; conflict writes nothing.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-append'
+  const rows = Array.from({ length: 1001 }, (unused, index) => [index + 1, 'n' + (index + 1)])
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/core-append.sav', name: 'core-append.sav', caseCount: rows.length, dirty: false,
+      variables: [
+        { name: 'score', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] },
+        { name: 'note', label: '', type: 'string', width: 8, decimals: 0, measure: 'nominal', alignment: 'left', role: 'input', valueLabels: {}, missing: [] },
+      ],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  const rowsLog = []
+  const pasteLog = []
+  const caseLog = []
+  let conflictNext = false
+  const snap = () => ({ ...state, dataset: { ...state.dataset, caseCount: rows.length, variables: [...state.dataset.variables] } })
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'state' || action === 'active') return answer({ ok: true, state: snap() })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state.signal })
+    if (action === 'rows') {
+      const offset = Number(body?.offset) || 0
+      const limit = Number(body?.limit) || 500
+      rowsLog.push({ ...body })
+      return answer({ ok: true, page: { rows: rows.slice(offset, offset + limit).map((row) => [...row]), total: rows.length, offset } })
+    }
+    if (action === 'case') {
+      caseLog.push(body)
+      const appended = Array.from({ length: Number(body.values?.count) || 1 }, () => state.dataset.variables.map(() => null))
+      rows.push(...appended)
+      state.revision += 1
+      state.lastWriter = body.writer
+      return answer({ ok: true, state: snap(), result: {} })
+    }
+    if (action === 'paste') {
+      pasteLog.push(body)
+      if (conflictNext) {
+        return answer({ ok: false, error: '版本冲突', conflict: { lastWriter: 'other-window', expected: state.revision, actual: state.revision + 1 }, state: snap() })
+      }
+      let addedCases = 0
+      for (const cell of body.cells) {
+        while (rows.length <= cell.row) {
+          rows.push(state.dataset.variables.map(() => null))
+          addedCases += 1
+        }
+        const column = state.dataset.variables.findIndex((variable) => variable.name === cell.variable)
+        if (column >= 0) rows[cell.row][column] = cell.value === '' ? null : cell.value
+      }
+      state.revision += 1
+      state.lastWriter = body.writer
+      return answer({ ok: true, state: snap(), result: { updated: body.cells.length, addedCases, addedVariables: 0 } })
+    }
+    return answer({ ok: true, state: snap(), result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const click = async (node, ms = 50) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, {
+        ...props, scope: { sessionId, cwd: '/tmp' }, tab: null,
+      }))
+      await wait(180)
+    })
+    const editMenu = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '编辑')
+    await click(editMenu, 30)
+    const gotoEntry = [...host.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.trim() === '转到个案…')
+    await click(gotoEntry, 40)
+    const gotoModal = host.querySelector('.ap-modal')
+    assert.ok(gotoModal, 'the goto dialog opens')
+    const gotoInput = gotoModal.querySelector('input')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(gotoInput, '1000')
+    await act(async () => {
+      gotoInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await wait(20)
+    })
+    const gotoButton = [...gotoModal.querySelectorAll('button')].find((node) => node.textContent.trim() === '跳转')
+    await click(gotoButton, 200)
+    assert.ok(rowsLog.some((call) => call.offset === 799), 'goto loads the page around case 1000')
+    const rowsBeforeAppend = rowsLog.length
+    const blankCell = () => host.querySelector('.ap-blank-row td.ap-spare')
+    await act(async () => {
+      blankCell().dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+      await wait(160)
+    })
+    assert.equal(pasteLog.length, 1, 'appending below the last case sends one paste request')
+    assert.deepEqual(pasteLog[0].cells, [{ row: 1001, variable: 'score', value: '' }], 'the appended case targets the next global row')
+    assert.equal(pasteLog[0].extend, true, 'the append asks the host to extend')
+    assert.equal(caseLog.length, 0, 'no per-case append requests are made')
+    assert.equal(rowsLog.length, rowsBeforeAppend, 'appending does not reload the page at offset 0')
+    assert.equal(rows.length, 1002, 'the host added exactly one case')
+    const wrap = host.querySelector('.ap-grid-wrap')
+    await act(async () => {
+      wrap.scrollTop = (799 + 202) * 22
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(80)
+    })
+    const rowNumber = host.querySelector('.ap-grid td[data-row="202"]')?.closest('tr')?.querySelector('.ap-rownum')?.textContent.trim()
+    assert.equal(rowNumber, '1002', 'the appended row is visible at the page offset instead of resetting to case 1')
+
+    conflictNext = true
+    await act(async () => {
+      blankCell().dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+      await wait(160)
+    })
+    const modal = host.querySelector('.ap-modal')
+    assert.ok(modal, 'a conflict while appending opens the conflict dialog')
+    assert.match(modal.textContent, /这次修改没有写入/, 'the conflict dialog reports the refused write')
+    assert.equal(pasteLog.length, 2, 'the conflict append used one atomic request')
+    assert.equal(caseLog.length, 0, 'still no partial per-case writes')
+    assert.equal(rows.length, 1002, 'the refused append did not add a row')
+    assert.equal(rowsLog.length, rowsBeforeAppend, 'the refused append did not reload the page')
+    const close = [...modal.querySelectorAll('button')].find((node) => node.textContent.includes('关闭（放弃'))
+    await click(close, 60)
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  #6/#18 appending uses atomic paste extend, keeps the page offset and writes nothing on conflict')
+}
+
+// #19: onNewVariable fills the value into an empty dataset by extending through paste.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-empty'
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/core-empty.sav', name: 'core-empty.sav', caseCount: 0, dirty: false,
+      variables: [
+        { name: 'a', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] },
+      ],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  let rowsData = [[]]
+  const variableLog = []
+  const pasteLog = []
+  const cellLog = []
+  const rowsLog = []
+  const snap = () => ({ ...state, dataset: { ...state.dataset, caseCount: state.dataset.caseCount, variables: [...state.dataset.variables] } })
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'state' || action === 'active') return answer({ ok: true, state: snap() })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state.signal })
+    if (action === 'rows') {
+      rowsLog.push({ ...body })
+      return answer({ ok: true, page: { rows: rowsData.map((row) => [...row]), total: state.dataset.caseCount, offset: 0 } })
+    }
+    if (action === 'variable') {
+      variableLog.push(body)
+      if (body.action === 'add') {
+        state.dataset.variables = [...state.dataset.variables, {
+          name: body.spec.name, label: '', type: body.spec.type, width: body.spec.width,
+          decimals: body.spec.decimals ?? 0, measure: 'nominal', alignment: 'left', role: 'input', valueLabels: {}, missing: [],
+        }]
+      }
+      state.revision += 1
+      state.lastWriter = body.writer
+      return answer({ ok: true, state: snap(), result: {} })
+    }
+    if (action === 'paste') {
+      pasteLog.push(body)
+      for (const cell of body.cells) {
+        while (rowsData.length <= cell.row) rowsData.push(state.dataset.variables.map(() => null))
+        const column = state.dataset.variables.findIndex((variable) => variable.name === cell.variable)
+        if (column >= 0) rowsData[cell.row][column] = cell.value === '' ? null : cell.value
+      }
+      state.dataset.caseCount = rowsData.length
+      state.revision += 1
+      state.lastWriter = body.writer
+      return answer({ ok: true, state: snap(), result: { updated: body.cells.length, addedCases: rowsData.length, addedVariables: 0 } })
+    }
+    if (action === 'cell') {
+      cellLog.push(body)
+      return answer({ ok: false, error: 'row out of range: ' + body.row })
+    }
+    return answer({ ok: true, state: snap(), result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, {
+        ...props, scope: { sessionId, cwd: '/tmp' }, tab: null,
+      }))
+      await wait(160)
+    })
+    const spareCell = host.querySelector('.ap-grid td.ap-spare')
+    assert.ok(spareCell, 'the empty dataset still offers a spare cell in the first row')
+    await act(async () => {
+      spareCell.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+      await wait(30)
+    })
+    const input = host.querySelector('.ap-grid .ap-cell-input')
+    assert.ok(input, 'double-clicking the spare cell opens its editor')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'x')
+    await act(async () => {
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await wait(160)
+    })
+    assert.equal(variableLog.length, 1, 'the new variable is added once')
+    assert.equal(pasteLog.length, 1, 'the value is written through one paste extend request')
+    assert.deepEqual(pasteLog[0].cells, [{ row: 0, variable: variableLog[0].spec.name, value: 'x' }], 'the value targets row 0 of the new variable')
+    assert.equal(pasteLog[0].extend, true, 'the empty dataset write asks the host to extend')
+    assert.equal(cellLog.length, 0, 'no out-of-range api/cell write is attempted')
+    assert.equal(state.dataset.caseCount, 1, 'the host dataset now has one case')
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="1"]')?.textContent.trim(), 'x', 'the value shows in the new column and row')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  #19 new variable value in an empty dataset lands through paste extend')
+}
+
+// #10: stale refresh and row responses from a document switch do not overwrite the new document.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const docA = 'session-core-stale-a'
+  const docB = 'session-core-stale-b'
+  const stateOf = (id, name, variable) => ({
+    id, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: `/tmp/${name}`, name, caseCount: 1, dirty: false,
+      variables: [{ name: variable, label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id, items: 0 }, revision: 1, lastWriter: null,
+  })
+  const stateA = stateOf(docA, 'a.sav', 'score')
+  const stateB = stateOf(docB, 'b.sav', 'bscore')
+  const rowsByDoc = { [docA]: [[11]], [docB]: [[99]] }
+  const pendingB = []
+  let holdB = true
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    const sid = parsed.searchParams.get('sessionId') || body?.sessionId || ''
+    if (action === 'workspaces') {
+      return answer({ ok: true, result: { workspaces: [
+        { docId: docA, name: 'a.sav', caseCount: 1, dirty: false },
+        { docId: docB, name: 'b.sav', caseCount: 1, dirty: false },
+      ] } })
+    }
+    if (action === 'heartbeat') return answer({ ok: true, signal: { id: sid, items: 0 } })
+    if (action === 'active') return answer({ ok: true, state: sid === docB ? stateB : stateA })
+    if (sid === docB && holdB && (action === 'state' || action === 'rows' || action === 'active')) {
+      return new Promise((resolve) => {
+        pendingB.push(() => resolve(action === 'rows'
+          ? answer({ ok: true, page: { rows: rowsByDoc[docB].map((row) => [...row]), total: 1, offset: 0 } })
+          : answer({ ok: true, state: stateB })))
+      })
+    }
+    if (action === 'rows') {
+      const rows = rowsByDoc[sid] ?? []
+      return answer({ ok: true, page: { rows: rows.slice(0, 500).map((row) => [...row]), total: rows.length, offset: 0 } })
+    }
+    return answer({ ok: true, state: sid === docB ? stateB : stateA })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const click = async (node, ms = 60) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.main[0].component))
+      await wait(300)
+    })
+    const docTitle = (name) => [...host.querySelectorAll('.ap-doctab-title')].find((node) => node.textContent.includes(name))
+    assert.ok(docTitle('a.sav') && docTitle('b.sav'), 'both documents are listed')
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '11', 'document A rows load first')
+    await click(docTitle('b.sav'), 80)
+    assert.ok(pendingB.length > 0, 'the B state/rows requests are in flight')
+    await click(docTitle('a.sav'), 120)
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '11', 'switching back shows document A rows')
+    for (const resolve of pendingB.splice(0)) resolve()
+    await act(async () => { await wait(140) })
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '11', 'stale state and rows responses do not overwrite document A')
+    assert.equal([...host.querySelectorAll('.ap-grid thead th')].some((node) => node.textContent.includes('bscore')), false, 'stale document B variables never reach the A grid')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  #10 stale state and row responses are discarded after switching documents')
+}
+
+// #10: loadMore and goto failures surface as notices instead of unhandled rejections.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-load'
+  const rows = Array.from({ length: 1000 }, (unused, index) => [index + 1])
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/core-load.sav', name: 'core-load.sav', caseCount: rows.length, dirty: false,
+      variables: [{ name: 'score', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  let failRows = false
+  let rowErrorMessage = '行读取失败'
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'state' || action === 'active') return answer({ ok: true, state })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state.signal })
+    if (action === 'rows') {
+      if (failRows) return answer({ ok: false, error: rowErrorMessage })
+      const offset = Number(body?.offset) || 0
+      const limit = Number(body?.limit) || 500
+      return answer({ ok: true, page: { rows: rows.slice(offset, offset + limit).map((row) => [...row]), total: rows.length, offset } })
+    }
+    return answer({ ok: true, state, result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const click = async (node, ms = 50) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, {
+        ...props, scope: { sessionId, cwd: '/tmp' }, tab: null,
+      }))
+      await wait(160)
+    })
+    failRows = true
+    const wrap = host.querySelector('.ap-grid-wrap')
+    await act(async () => {
+      wrap.scrollTop = 11000
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(100)
+    })
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /行读取失败/, 'a loadMore failure shows a toast')
+    rowErrorMessage = '跳转加载失败'
+    const editMenu = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '编辑')
+    await click(editMenu, 30)
+    const gotoEntry = [...host.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.trim() === '转到个案…')
+    await click(gotoEntry, 40)
+    const modal = host.querySelector('.ap-modal')
+    const input = modal.querySelector('input')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, '10')
+    await act(async () => {
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await wait(20)
+    })
+    const gotoButton = [...modal.querySelectorAll('button')].find((node) => node.textContent.trim() === '跳转')
+    await click(gotoButton, 120)
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /跳转加载失败/, 'a gotoCase failure shows a toast')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  #10 loadMore and goto failures are reported')
+}
+
+// #17: undo is single-flight and heartbeat polling skips while any busy action runs.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const savedSetInterval = window.setInterval
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-busy'
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/core-busy.sav', name: 'core-busy.sav', caseCount: 1, dirty: false,
+      variables: [{ name: 'score', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 1, redo: 0, undoLabel: '改格', redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  let heartbeatCalls = 0
+  const historyCalls = []
+  let resolveHistory = null
+  let pendingHistoryBody = null
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'heartbeat') {
+      heartbeatCalls += 1
+      return answer({ ok: true, signal: state.signal })
+    }
+    if (action === 'history') {
+      historyCalls.push(body)
+      pendingHistoryBody = body
+      return new Promise((resolve) => {
+        resolveHistory = () => resolve(answer({
+          ok: true,
+          state: { ...state, history: { undo: 0, redo: 1, undoLabel: null, redoLabel: '改格' }, revision: 2, lastWriter: pendingHistoryBody?.writer },
+          result: { label: '改格' },
+        }))
+      })
+    }
+    if (action === 'rows') return answer({ ok: true, page: { rows: [[7]], total: 1, offset: 0 } })
+    if (action === 'state' || action === 'active') return answer({ ok: true, state })
+    return answer({ ok: true, state, result: {} })
+  }
+  globalThis.fetch = window.fetch
+  let heartbeatTick = null
+  window.setInterval = (callback, delay) => {
+    if (delay === 3000) { heartbeatTick = callback; return 424242 }
+    return savedSetInterval(callback, delay)
+  }
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const click = async (node, ms = 50) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, {
+        ...props, scope: { sessionId, cwd: '/tmp' }, tab: null,
+      }))
+      await wait(160)
+    })
+    assert.equal(typeof heartbeatTick, 'function', 'the heartbeat interval is registered')
+    const openUndo = async () => {
+      const editMenu = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '编辑')
+      await click(editMenu, 30)
+      const undo = [...host.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.includes('撤销'))
+      await click(undo, 40)
+    }
+    await openUndo()
+    assert.equal(historyCalls.length, 1, 'the first undo request starts')
+    await act(async () => { await heartbeatTick(); await wait(30) })
+    assert.equal(heartbeatCalls, 0, 'the heartbeat skips while the undo action is busy')
+    await openUndo()
+    assert.equal(historyCalls.length, 1, 'a second undo while the first is in flight is ignored')
+    await act(async () => {
+      resolveHistory()
+      await wait(120)
+    })
+    assert.equal(historyCalls.length, 1, 'the undo remains single-flight through completion')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /已撤销：改格/, 'the undo result is announced')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.setInterval = savedSetInterval
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  #17 undo is single-flight and busy actions pause the heartbeat')
+}
+
+// #20: App-level CSV export and output search include html-only tables.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-output'
+  const html = '<table><caption>HTML表</caption><tr><th>组</th><th>N</th></tr><tr><td>Alpha</td><td>12</td></tr></table>'
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/core-output.sav', name: 'core-output.sav', caseCount: 0, dirty: false,
+      variables: [{ name: 'a', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [
+      { id: 't-html', kind: 'table', title: 'HTML表', table: { caption: 'HTML表', html } },
+      { id: 'img-1', kind: 'image', title: '图一', alt: '图一', artifactUrl: '/tmp/chart.png', runId: 'run-1' },
+    ],
+    locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 2 }, revision: 1, lastWriter: null,
+  }
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'state' || action === 'active') return answer({ ok: true, state })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state.signal })
+    if (action === 'rows') return answer({ ok: true, page: { rows: [], total: 0, offset: 0 } })
+    return answer({ ok: true, state, result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const click = async (node, ms = 50) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, {
+        ...props, scope: { sessionId, cwd: '/tmp' }, tab: null,
+      }))
+      await wait(160)
+    })
+    const outputTab = [...host.querySelectorAll('.ap-view-tab')].find((node) => node.textContent === '输出')
+    await click(outputTab, 80)
+    assert.equal(host.querySelectorAll('.ap-item').length, 2, 'both output items render')
+    const blobs = []
+    const realCreate = window.URL.createObjectURL
+    const realGlobalURL = globalThis.URL
+    const realClick = window.HTMLAnchorElement.prototype.click
+    globalThis.URL = window.URL
+    window.URL.createObjectURL = (blob) => { blobs.push(blob); return 'blob:stub-csv' }
+    window.HTMLAnchorElement.prototype.click = function noop() {}
+    try {
+      const fileMenu = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '文件')
+      await click(fileMenu, 30)
+      const exportEntry = [...host.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.trim() === '导出表格为 CSV…')
+      await click(exportEntry, 80)
+      assert.equal(blobs.length, 1, 'the CSV export produced one file')
+      const csv = await blobs[0].text()
+      assert.match(csv, /TABLE,HTML表/, 'the html-only table is named in the CSV')
+      assert.match(csv, /组,N/, 'the html-only table header is exported')
+      assert.match(csv, /Alpha,12/, 'the html-only table rows are exported')
+    } finally {
+      window.URL.createObjectURL = realCreate
+      globalThis.URL = realGlobalURL
+      window.HTMLAnchorElement.prototype.click = realClick
+    }
+    const viewMenu = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '视图')
+    await click(viewMenu, 30)
+    const searchEntry = [...host.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.trim() === '在输出中查找…')
+    await click(searchEntry, 40)
+    const modal = host.querySelector('.ap-modal')
+    const input = modal.querySelector('input')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'Alpha')
+    await act(async () => {
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await wait(20)
+    })
+    const findButton = [...modal.querySelectorAll('button')].find((node) => node.textContent.trim() === '查找')
+    await click(findButton, 80)
+    assert.equal(host.querySelectorAll('.ap-item').length, 1, 'output search narrows to the html-only table')
+    assert.match(host.querySelector('.ap-item')?.textContent ?? '', /Alpha/, 'the matched html-only table stays visible')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  #20 App CSV export and output search include html-only tables')
+}
+
+// F1: appending while only part of the window is loaded reloads real rows instead of fabricating nulls.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-gap-append'
+  const variables = [
+    { name: 'score', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] },
+    { name: 'note', label: '', type: 'string', width: 8, decimals: 0, measure: 'nominal', alignment: 'left', role: 'input', valueLabels: {}, missing: [] },
+  ]
+  const rows = Array.from({ length: 1000 }, (unused, index) => [index + 1, 'n' + (index + 1)])
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: { sourcePath: '/tmp/core-gap.sav', name: 'core-gap.sav', caseCount: 1000, dirty: false, variables },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  const rowsLog = []
+  const pasteLog = []
+  let failPage = false
+  const snap = () => ({ ...state, dataset: { ...state.dataset, caseCount: rows.length, variables: [...state.dataset.variables] } })
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'state' || action === 'active') return answer({ ok: true, state: snap() })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state.signal })
+    if (action === 'rows') {
+      const offset = Number(body?.offset) || 0
+      const limit = Number(body?.limit) || 500
+      rowsLog.push({ ...body })
+      if (failPage && offset >= 500) return answer({ ok: false, error: '行加载失败' })
+      return answer({ ok: true, page: { rows: rows.slice(offset, offset + limit).map((row) => [...row]), total: rows.length, offset } })
+    }
+    if (action === 'paste') {
+      pasteLog.push(body)
+      let addedCases = 0
+      for (const cell of body.cells) {
+        while (rows.length <= cell.row) {
+          rows.push(variables.map(() => null))
+          addedCases += 1
+        }
+        const column = variables.findIndex((variable) => variable.name === cell.variable)
+        if (column >= 0) rows[cell.row][column] = cell.value === '' ? null : cell.value
+      }
+      return answer({ ok: true, state: snap(), result: { updated: body.cells.length, addedCases, addedVariables: 0 } })
+    }
+    return answer({ ok: true, state: snap(), result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, { ...props, scope: { sessionId, cwd: '/tmp' }, tab: null }))
+      await wait(180)
+    })
+    failPage = true
+    const wrap = host.querySelector('.ap-grid-wrap')
+    await act(async () => {
+      wrap.scrollTop = 11000
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(100)
+    })
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /行加载失败/, 'the failed loadMore is reported')
+    const before = rowsLog.length
+    await act(async () => {
+      host.querySelector('.ap-blank-row td.ap-spare').dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+      await wait(200)
+    })
+    assert.equal(pasteLog.length, 1, 'the append still uses one paste request')
+    assert.equal(pasteLog[0].cells[0].row, 1000, 'the append targets the next case')
+    const reload = rowsLog.slice(before).find((call) => call.offset === 0 && call.limit >= 1001)
+    assert.ok(reload, 'the gap is filled from the host instead of local null rows')
+    await act(async () => {
+      wrap.scrollTop = 500 * 22
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(80)
+    })
+    const row501 = host.querySelector('.ap-grid td[data-row="500"][data-column="0"]')
+    assert.ok(row501, 'case 501 is drawn after the append reload')
+    assert.equal(row501.textContent.trim(), '501', 'case 501 is the real host value, not a fabricated blank')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  F1 appending with a partial window reloads the missing rows from the host')
+}
+
+// R1: a failed gap reload falls back to reloading the first page instead of leaving the window stale.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-gap-fallback'
+  const variables = [
+    { name: 'score', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] },
+  ]
+  const rows = Array.from({ length: 1000 }, (unused, index) => [index + 1])
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: { sourcePath: '/tmp/core-gap-fallback.sav', name: 'core-gap-fallback.sav', caseCount: 1000, dirty: false, variables },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  const rowsLog = []
+  const pasteLog = []
+  let failPages = true
+  const snap = () => ({ ...state, dataset: { ...state.dataset, caseCount: rows.length, variables: [...state.dataset.variables] } })
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'state' || action === 'active') return answer({ ok: true, state: snap() })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state.signal })
+    if (action === 'rows') {
+      const offset = Number(body?.offset) || 0
+      const limit = Number(body?.limit) || 500
+      rowsLog.push({ ...body })
+      if (failPages && (limit > 500 || offset >= 500)) return answer({ ok: false, error: '行加载失败' })
+      return answer({ ok: true, page: { rows: rows.slice(offset, offset + limit).map((row) => [...row]), total: rows.length, offset } })
+    }
+    if (action === 'paste') {
+      pasteLog.push(body)
+      let addedCases = 0
+      for (const cell of body.cells) {
+        while (rows.length <= cell.row) {
+          rows.push(variables.map(() => null))
+          addedCases += 1
+        }
+        const column = variables.findIndex((variable) => variable.name === cell.variable)
+        if (column >= 0) rows[cell.row][column] = cell.value === '' ? null : cell.value
+      }
+      return answer({ ok: true, state: snap(), result: { updated: body.cells.length, addedCases, addedVariables: 0 } })
+    }
+    return answer({ ok: true, state: snap(), result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, { ...props, scope: { sessionId, cwd: '/tmp' }, tab: null }))
+      await wait(180)
+    })
+    const wrap = host.querySelector('.ap-grid-wrap')
+    await act(async () => {
+      wrap.scrollTop = 11000
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(100)
+    })
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /行加载失败/, 'the failed loadMore is reported first')
+    const before = rowsLog.length
+    await act(async () => {
+      host.querySelector('.ap-blank-row td.ap-spare').dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+      await wait(240)
+    })
+    assert.equal(pasteLog.length, 1, 'the append still uses one paste request')
+    assert.equal(pasteLog[0].cells[0].row, 1000, 'the append targets the next case')
+    const calls = rowsLog.slice(before)
+    const gapIndex = calls.findIndex((call) => call.offset === 0 && call.limit > 500)
+    assert.ok(gapIndex >= 0, 'the gap reload is attempted with the larger window')
+    const fallback = calls.slice(gapIndex + 1).find((call) => call.offset === 0 && call.limit === 500)
+    assert.ok(fallback, 'when the gap reload fails, the app falls back to the first page')
+    await act(async () => {
+      wrap.scrollTop = 0
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(80)
+    })
+    const first = host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')
+    assert.equal(first?.textContent.trim(), '1', 'the fallback page shows real first-page values')
+    await act(async () => {
+      wrap.scrollTop = 400 * 22
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(80)
+    })
+    const row400 = host.querySelector('.ap-grid td[data-row="400"][data-column="0"]')
+    assert.equal(row400?.textContent.trim(), '401', 'case 401 is loaded from the host page')
+    await act(async () => {
+      wrap.scrollTop = 500 * 22
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(100)
+    })
+    assert.equal(host.querySelector('.ap-grid td[data-row="500"]'), null, 'no fabricated blank rows appear past the loaded page')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  R1 a failed gap reload falls back to the first page without fabricating rows')
+}
+
+// F3: a loadMore response from document A must not be appended after switching to B.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const docA = 'session-core-loadmore-a'
+  const docB = 'session-core-loadmore-b'
+  const stateOf = (id, name, caseCount, variable) => ({
+    id, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/' + name, name, caseCount, dirty: false,
+      variables: [{ name: variable, label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id, items: 0 }, revision: 1, lastWriter: null,
+  })
+  const stateA = stateOf(docA, 'a.sav', 1000, 'score')
+  const stateB = stateOf(docB, 'b.sav', 1, 'bscore')
+  const rowsA = Array.from({ length: 1000 }, (unused, index) => [index + 1])
+  const rowsB = [[99]]
+  const pendingA = []
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    const sid = parsed.searchParams.get('sessionId') || body?.sessionId || ''
+    if (action === 'workspaces') {
+      return answer({ ok: true, result: { workspaces: [
+        { docId: docA, name: 'a.sav', caseCount: 1000, dirty: false },
+        { docId: docB, name: 'b.sav', caseCount: 1, dirty: false },
+      ] } })
+    }
+    if (action === 'heartbeat') return answer({ ok: true, signal: { id: sid, items: 0 } })
+    if (action === 'active' || action === 'state') return answer({ ok: true, state: sid === docB ? stateB : stateA })
+    if (action === 'rows') {
+      const offset = Number(body?.offset) || 0
+      const limit = Number(body?.limit) || 500
+      if (sid === docA && offset === 500) {
+        return new Promise((resolve) => {
+          pendingA.push(() => resolve(answer({ ok: true, page: {
+            rows: rowsA.slice(offset, offset + limit).map((row) => [...row]), total: rowsA.length, offset,
+          } })))
+        })
+      }
+      const rows = sid === docA ? rowsA : rowsB
+      return answer({ ok: true, page: { rows: rows.slice(offset, offset + limit).map((row) => [...row]), total: rows.length, offset } })
+    }
+    return answer({ ok: true, state: sid === docB ? stateB : stateA })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const click = async (node, ms = 60) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.main[0].component))
+      await wait(300)
+    })
+    const docTitle = (name) => [...host.querySelectorAll('.ap-doctab-title')].find((node) => node.textContent.includes(name))
+    assert.ok(docTitle('a.sav') && docTitle('b.sav'), 'both documents are listed')
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '1', 'document A starts on its first page')
+    const wrap = host.querySelector('.ap-grid-wrap')
+    await act(async () => {
+      wrap.scrollTop = 11000
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(60)
+    })
+    assert.equal(pendingA.length, 1, 'A has a loadMore request in flight')
+    await click(docTitle('b.sav'), 180)
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '99', 'document B loads its own row')
+    assert.ok([...host.querySelectorAll('.ap-grid thead th')].some((node) => node.textContent.includes('bscore')), 'B keeps its own variable header')
+    pendingA.shift()()
+    await act(async () => { await wait(160) })
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '99', 'stale A rows do not overwrite B')
+    assert.equal(host.querySelectorAll('.ap-grid td[data-row][data-column="0"]').length, 1, 'B still shows only its one case')
+    assert.notEqual(host.querySelector('.ap-grid td[data-row="1"][data-column="0"]')?.textContent.trim(), '501', 'A loadMore rows are discarded after the switch')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  F3 stale loadMore rows from A are discarded after switching to B')
+}
+
+// R2: stale responses and busy ownership do not leak across document switches.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const docA = 'session-core-race-a'
+  const docB = 'session-core-race-b'
+  const makeState = (id, name, variable) => ({
+    id, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/' + name, name, caseCount: 1, dirty: false,
+      variables: [{ name: variable, label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 1, redo: 0, undoLabel: '改格', redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id, items: 0 }, revision: 1, lastWriter: null,
+  })
+  const stateA = makeState(docA, 'a.sav', 'score')
+  const stateB = makeState(docB, 'b.sav', 'bscore')
+  const rowsByDoc = { [docA]: [[11]], [docB]: [[99]] }
+  const pendingHistory = []
+  let historyRequests = 0
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    const sid = parsed.searchParams.get('sessionId') || body?.sessionId || ''
+    if (action === 'workspaces') {
+      return answer({ ok: true, result: { workspaces: [
+        { docId: docA, name: 'a.sav', caseCount: 1, dirty: false },
+        { docId: docB, name: 'b.sav', caseCount: 1, dirty: false },
+      ] } })
+    }
+    if (action === 'heartbeat') return answer({ ok: true, signal: { id: sid, items: 0 } })
+    if (action === 'history') {
+      historyRequests += 1
+      return new Promise((resolve) => { pendingHistory.push({ sid, resolve }) })
+    }
+    if (action === 'rows') {
+      const rows = rowsByDoc[sid] ?? []
+      return answer({ ok: true, page: { rows: rows.slice(0, 500).map((row) => [...row]), total: rows.length, offset: 0 } })
+    }
+    if (action === 'active' || action === 'state') return answer({ ok: true, state: sid === docB ? stateB : stateA })
+    return answer({ ok: true, state: sid === docB ? stateB : stateA, result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const click = async (node, ms = 60) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.main[0].component))
+      await wait(300)
+    })
+    const docTitle = (name) => [...host.querySelectorAll('.ap-doctab-title')].find((node) => node.textContent.includes(name))
+    assert.ok(docTitle('a.sav') && docTitle('b.sav'), 'both documents are listed')
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '11', 'document A loads first')
+    const openUndo = async () => {
+      const editMenu = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '编辑')
+      await click(editMenu, 30)
+      const undo = [...host.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.includes('撤销'))
+      await click(undo, 40)
+    }
+    await openUndo()
+    assert.equal(historyRequests, 1, 'A undo starts')
+    assert.equal(pendingHistory[0].sid, docA, 'the pending history request belongs to A')
+    assert.match(host.querySelector('.ap-busy')?.textContent ?? '', /处理中/, 'A shows its busy state')
+    await click(docTitle('b.sav'), 200)
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '99', 'document B loads its row')
+    assert.ok([...host.querySelectorAll('.ap-grid thead th')].some((node) => node.textContent.includes('bscore')), 'B keeps its own variable header')
+    assert.equal(host.querySelector('.ap-busy'), null, 'switching documents clears the old busy state')
+    await openUndo()
+    assert.equal(historyRequests, 2, 'B can start its own undo while A is still pending')
+    assert.equal(pendingHistory[1].sid, docB, 'the second history request belongs to B')
+    assert.match(host.querySelector('.ap-busy')?.textContent ?? '', /处理中/, 'B shows its own busy state')
+    const staleState = {
+      ...stateA,
+      revision: 2,
+      dataset: { ...stateA.dataset, name: 'a-stale.sav', variables: [{ ...stateA.dataset.variables[0], name: 'staleA' }] },
+    }
+    await act(async () => {
+      pendingHistory[0].resolve(answer({ ok: true, state: staleState, result: { label: '旧A撤销' } }))
+      await wait(160)
+    })
+    assert.ok([...host.querySelectorAll('.ap-grid thead th')].some((node) => node.textContent.includes('bscore')), 'stale A state never replaces B variables')
+    assert.equal([...host.querySelectorAll('.ap-grid thead th')].some((node) => node.textContent.includes('staleA')), false, 'stale A variables never reach B')
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '99', 'stale A rows never replace B values')
+    assert.ok(docTitle('b.sav'), 'B keeps its document title after stale A response')
+    assert.equal(host.querySelector('.ap-doctab-title')?.textContent.includes('a-stale.sav'), false, 'stale A rename never reaches B')
+    assert.equal((host.querySelector('.ap-toast')?.textContent ?? '').includes('旧A撤销'), false, 'stale A notice is suppressed')
+    assert.match(host.querySelector('.ap-busy')?.textContent ?? '', /处理中/, 'settling stale A does not clear B busy state')
+    rowsByDoc[docB] = [[77]]
+    const stateB2 = { ...stateB }
+    await act(async () => {
+      pendingHistory[1].resolve(answer({ ok: true, state: stateB2, result: { label: 'B撤销' } }))
+      await wait(200)
+    })
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '77', 'B own undo reloads its rows')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /B撤销/, 'B own undo notice is shown')
+    assert.equal(host.querySelector('.ap-busy'), null, 'B busy state clears after its own action completes')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  R2 stale responses and busy ownership stay scoped across documents')
+}
+
+// F4: numeric alignment is embedded in generated raw table HTML, so scrolled windows keep it.
+{
+  const raw = '<table><tbody><tr><th>组</th><th>N</th></tr><tr><td>A</td><td>12</td></tr><tr><td>B</td><td>3.5</td></tr></tbody></table>'
+  const cut = hooks.truncateTableHtml(raw, 200)
+  assert.match(cut.html, /<td class="ap-num">12<\/td>/, 'truncated raw HTML marks numeric cells at generation')
+  assert.match(cut.html, /<td class="ap-num">3\.5<\/td>/, 'decimal cells are numeric too')
+  assert.equal(cut.html.includes('<td class="ap-num">A</td>'), false, 'text cells stay unmarked')
+  const whole = hooks.truncateTableHtml(raw, 0)
+  assert.match(whole.html, /<td class="ap-num">12<\/td>/, 'an uncut raw table is marked as well')
+  const split = hooks.splitTableHtml(raw)
+  assert.match(split.body[0].html, /<td class="ap-num">12<\/td>/, 'window body rows carry the class before the parent effect runs')
+  assert.match(split.body[1].html, /<td class="ap-num">3\.5<\/td>/, 'every numeric body row is marked')
+}
+console.log('ok  F4 raw table HTML carries numeric alignment classes without relying on a DOM rescan')
+
+// R3-1: a loadMore lock belongs to its document, so switching documents lets B page and A cannot unlock B.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const docA = 'session-core-lock-a'
+  const docB = 'session-core-lock-b'
+  const makeState = (id, name, variable) => ({
+    id, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/' + name, name, caseCount: 1000, dirty: false,
+      variables: [{ name: variable, label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id, items: 0 }, revision: 1, lastWriter: null,
+  })
+  const stateA = makeState(docA, 'a.sav', 'score')
+  const stateB = makeState(docB, 'b.sav', 'bscore')
+  const rowsA = Array.from({ length: 1000 }, (unused, index) => [index + 1])
+  const rowsB = Array.from({ length: 1000 }, (unused, index) => [1001 + index])
+  const pendingA = []
+  const pendingB = []
+  let bOffset500 = 0
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    const sid = parsed.searchParams.get('sessionId') || body?.sessionId || ''
+    if (action === 'workspaces') {
+      return answer({ ok: true, result: { workspaces: [
+        { docId: docA, name: 'a.sav', caseCount: 1000, dirty: false },
+        { docId: docB, name: 'b.sav', caseCount: 1000, dirty: false },
+      ] } })
+    }
+    if (action === 'heartbeat') return answer({ ok: true, signal: { id: sid, items: 0 } })
+    if (action === 'rows') {
+      const offset = Number(body?.offset) || 0
+      const limit = Number(body?.limit) || 500
+      const rows = sid === docB ? rowsB : rowsA
+      const page = { rows: rows.slice(offset, offset + limit).map((row) => [...row]), total: rows.length, offset }
+      if (offset === 500 && sid === docA) {
+        return new Promise((resolve) => { pendingA.push(() => resolve(answer({ ok: true, page }))) })
+      }
+      if (offset === 500 && sid === docB) {
+        bOffset500 += 1
+        return new Promise((resolve) => { pendingB.push(() => resolve(answer({ ok: true, page }))) })
+      }
+      return answer({ ok: true, page })
+    }
+    if (action === 'active' || action === 'state') return answer({ ok: true, state: sid === docB ? stateB : stateA })
+    return answer({ ok: true, state: sid === docB ? stateB : stateA, result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const click = async (node, ms = 60) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  const scrollTo = async (wrap, top, ms = 80) => {
+    await act(async () => {
+      wrap.scrollTop = top
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await wait(ms)
+    })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.main[0].component))
+      await wait(300)
+    })
+    const docTitle = (name) => [...host.querySelectorAll('.ap-doctab-title')].find((node) => node.textContent.includes(name))
+    await scrollTo(host.querySelector('.ap-grid-wrap'), 11000, 60)
+    assert.equal(pendingA.length, 1, 'A has a loadMore request in flight')
+    await click(docTitle('b.sav'), 220)
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '1001', 'document B loads its own first page')
+    const wrapB = host.querySelector('.ap-grid-wrap')
+    await scrollTo(wrapB, 11000, 80)
+    assert.equal(pendingB.length, 1, 'B can start paging immediately after the switch')
+    assert.equal(bOffset500, 1, 'B requests its own offset 500 page')
+    await scrollTo(wrapB, 11001, 40)
+    assert.equal(bOffset500, 1, 'B does not duplicate its own in-flight page')
+    await act(async () => {
+      pendingA.shift()()
+      await wait(140)
+    })
+    assert.equal(bOffset500, 1, 'A response still left B lock held')
+    await scrollTo(wrapB, 11000, 60)
+    assert.equal(bOffset500, 1, 'the stale A completion does not clear the B lock')
+    const shownB = [...host.querySelectorAll('.ap-grid td[data-row][data-column="0"]')].map((node) => Number(node.textContent.trim()))
+    assert.ok(shownB.length > 0 && shownB.every((value) => value >= 1001), 'stale A rows never enter B')
+    await act(async () => {
+      pendingB.shift()()
+      await wait(160)
+    })
+    await scrollTo(wrapB, 500 * 22, 80)
+    const row500 = host.querySelector('.ap-grid td[data-row="500"][data-column="0"]')
+    assert.equal(row500?.textContent.trim(), '1501', 'B own second page is appended')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  R3-1 loadMore lock is scoped per document and stale settlement cannot release B')
+}
+
+// R3-2: unmounting stops in-flight upload/open continuations and later api calls.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-unmount'
+  const state = {
+    id: sessionId, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/core-unmount.sav', name: 'core-unmount.sav', caseCount: 1, dirty: false,
+      variables: [{ name: 'score', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: sessionId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  const pendingUpload = []
+  const actions = []
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    actions.push(action)
+    if (action === 'state' || action === 'active') return answer({ ok: true, state })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state.signal })
+    if (action === 'rows') return answer({ ok: true, page: { rows: [[7]], total: 1, offset: 0 } })
+    if (action === 'upload') {
+      return new Promise((resolve) => { pendingUpload.push(() => resolve(answer({ ok: true, state, result: { path: '/tmp/uploaded.sav', name: 'uploaded.sav' } }))) })
+    }
+    if (action === 'open') return answer({ ok: true, state, result: {} })
+    return answer({ ok: true, state, result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, { ...props, scope: { sessionId, cwd: '/tmp' }, tab: null }))
+      await wait(180)
+    })
+    const file = { name: 'drop.sav', arrayBuffer: async () => new ArrayBuffer(8) }
+    const event = new window.Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: { files: [file] } })
+    await act(async () => {
+      host.querySelector('.ap-root').dispatchEvent(event)
+      await wait(80)
+    })
+    assert.equal(pendingUpload.length, 1, 'the drop starts an upload request')
+    assert.equal(actions.includes('open'), false, 'open has not started before the upload resolves')
+    await act(async () => { root.unmount() })
+    await act(async () => {
+      pendingUpload.shift()()
+      await wait(140)
+    })
+    assert.equal(actions.filter((action) => action === 'upload').length, 1, 'the upload itself was sent once')
+    assert.equal(actions.includes('open'), false, 'unmounting stops the open continuation after the upload resolves')
+  } finally {
+    try { await act(async () => { root.unmount() }) } catch { /* already unmounted */ }
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  R3-2 an unmounted panel stops in-flight upload continuations')
+}
+
+// Observation: switching documents resets the last-write baseline instead of flagging an older revision as foreign.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const docA = 'session-core-baseline-a'
+  const docB = 'session-core-baseline-b'
+  const makeState = (id, name, variable, revision) => ({
+    id, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/' + name, name, caseCount: 1, dirty: false,
+      variables: [{ name: variable, label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id, items: 0 }, revision, lastWriter: null,
+  })
+  const stateA = makeState(docA, 'a.sav', 'score', 5)
+  const stateB = makeState(docB, 'b.sav', 'bscore', 1)
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    const sid = parsed.searchParams.get('sessionId') || body?.sessionId || ''
+    if (action === 'workspaces') {
+      return answer({ ok: true, result: { workspaces: [
+        { docId: docA, name: 'a.sav', caseCount: 1, dirty: false },
+        { docId: docB, name: 'b.sav', caseCount: 1, dirty: false },
+      ] } })
+    }
+    if (action === 'heartbeat') return answer({ ok: true, signal: { id: sid, items: 0 } })
+    if (action === 'rows') return answer({ ok: true, page: { rows: sid === docB ? [[99]] : [[11]], total: 1, offset: 0 } })
+    if (action === 'active' || action === 'state') return answer({ ok: true, state: sid === docB ? stateB : stateA })
+    return answer({ ok: true, state: sid === docB ? stateB : stateA, result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.main[0].component))
+      await wait(300)
+    })
+    const docTitle = (name) => [...host.querySelectorAll('.ap-doctab-title')].find((node) => node.textContent.includes(name))
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '11', 'document A is shown first')
+    await act(async () => {
+      docTitle('b.sav').dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await wait(220)
+    })
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '99', 'document B loads after the switch')
+    assert.equal(host.querySelector('.ap-toast'), null, 'a lower revision in the new document is not reported as a foreign write')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  switching documents resets the last-write baseline without a false notice')
+}
+
+// R4-1: opening a new document in the same batch as setDocId records a fresh baseline instead of flagging the old revision.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const sessionId = 'session-core-newdoc-base'
+  const makeState = (id, name, variable, revision) => ({
+    id, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/' + name, name, caseCount: 1, dirty: false,
+      variables: [{ name: variable, label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id, items: 0 }, revision, lastWriter: null,
+  })
+  const stateA = makeState(sessionId, 'a.sav', 'score', 5)
+  const opened = []
+  window.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    const sid = parsed.searchParams.get('sessionId') || body?.sessionId || ''
+    if (action === 'heartbeat') return answer({ ok: true, signal: { id: sid, items: 0 } })
+    if (action === 'rows') {
+      return answer({ ok: true, page: { rows: sid === sessionId ? [[11]] : [[99]], total: 1, offset: 0 } })
+    }
+    if (action === 'upload') return answer({ ok: true, state: stateA, result: { path: '/tmp/newdoc.sav', name: 'newdoc.sav' } })
+    if (action === 'open') {
+      opened.push(sid)
+      return answer({ ok: true, state: makeState(sid, 'b.sav', 'bscore', 1) })
+    }
+    if (action === 'active' || action === 'state') {
+      return answer({ ok: true, state: sid === sessionId ? stateA : makeState(sid, 'b.sav', 'bscore', 1) })
+    }
+    return answer({ ok: true, state: sid === sessionId ? stateA : makeState(sid, 'b.sav', 'bscore', 1), result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, { ...props, scope: { sessionId, cwd: '/tmp' }, tab: null }))
+      await wait(180)
+    })
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '11', 'document A is shown first')
+    const file = { name: 'newdoc.sav', arrayBuffer: async () => new ArrayBuffer(8) }
+    const event = new window.Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: { files: [file] } })
+    await act(async () => {
+      host.querySelector('.ap-root').dispatchEvent(event)
+      await wait(260)
+    })
+    assert.equal(opened.length, 1, 'the dropped file opens a new document')
+    assert.ok(opened[0] !== sessionId, 'the new document has its own session id')
+    assert.equal(host.querySelector('.ap-grid td[data-row="0"][data-column="0"]')?.textContent.trim(), '99', 'the new document rows are shown')
+    assert.ok([...host.querySelectorAll('.ap-grid thead th')].some((node) => node.textContent.includes('bscore')), 'the new document variables are shown')
+    assert.equal((host.querySelector('.ap-toast')?.textContent ?? '').includes('数据已被对话里的分析改写'), false, 'a new document with a lower revision is not reported as a foreign write')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  R4-1 opening a new document in the same batch keeps its baseline without a false notice')
+}
+
+// F-02 / F-03 / F-06 (left panel): real App drag-drop behaviour. Non-file drags
+// are left alone; multi-file drops open one document per file, queue CSV/sheet
+// dialogs instead of overwriting them, and report failures alongside successes;
+// a visible modal blocks drops until it closes.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const baseId = 'session-drop-left'
+  const uploads = []
+  const opens = []
+  let uploadMode = 'ok'
+  let openGate = null
+  let openGateName = ''
+  const docs = new Map()
+  const makeState = (id, dataset) => ({
+    id, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset, items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0, undoLabel: null, redoLabel: null },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id, items: 0 }, revision: 1, lastWriter: null,
+  })
+  const stateFor = (id) => docs.get(id) ?? makeState(id, null)
+  const datasetFor = (name) => ({
+    sourcePath: null, name, temporary: true, caseCount: 2, dirty: false,
+    variables: [{ name: 'x', label: '', type: 'numeric', width: 8, decimals: 2, measure: 'scale', alignment: 'right', role: 'input', valueLabels: {}, missing: [] }],
+  })
+  window.fetch = async (url, options) => {
+    const parsed = new URL(String(url), 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    const body = options?.body ? JSON.parse(String(options.body)) : null
+    const sid = parsed.searchParams.get('sessionId') || body?.sessionId || baseId
+    if (action === 'upload') {
+      uploads.push(body)
+      if (uploadMode === 'error' || (uploadMode === 'fail-name' && body.name === 'bad.sav')) {
+        return { ok: false, status: 500, text: async () => JSON.stringify({ ok: false, error: '磁盘已满' }) }
+      }
+      return answer({ ok: true, result: { path: `/work/uploads/1234567890-${body.name}`, name: body.name, bytes: 5 } })
+    }
+    if (action === 'open') {
+      opens.push({ sessionId: body.sessionId, path: body.path, options: body.options })
+      const name = String(body.path).split('/').pop().replace(/^\d+-/, '')
+      if (openGate && name === openGateName) {
+        const gate = openGate
+        openGate = null
+        await gate
+      }
+      if (uploadMode === 'open-fail' && name === 'broken.sav') {
+        return { ok: false, status: 400, text: async () => JSON.stringify({ ok: false, error: '无法读取这个文件' }) }
+      }
+      docs.set(body.sessionId, makeState(body.sessionId, datasetFor(name)))
+      return answer({ ok: true, state: docs.get(body.sessionId), result: { kind: 'data', notes: [] } })
+    }
+    if (action === 'rows') return answer({ ok: true, page: { rows: [], total: 0, offset: 0 } })
+    if (action === 'heartbeat') return answer({ ok: true, signal: stateFor(sid).signal })
+    if (action === 'state') return answer({ ok: true, state: stateFor(sid) })
+    return answer({ ok: true, state: stateFor(sid), result: {} })
+  }
+  globalThis.fetch = window.fetch
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const makeFile = (name, text = 'hello') => ({
+    name,
+    async arrayBuffer() { return Uint8Array.from(Buffer.from(text)).buffer },
+  })
+  const dragEvent = (type, files, types = ['Files']) => {
+    const event = new window.Event(type, { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: { files, types, items: [], dropEffect: 'none' } })
+    return event
+  }
+  const panel = () => host.querySelector('.ap-root')
+  const openSettings = async (label) => {
+    const menu = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '设置')
+    assert.ok(menu, 'the left panel has a 设置 menu')
+    await act(async () => { menu.click(); await wait(20) })
+    const item = [...host.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.trim() === label)
+    assert.ok(item, '设置 offers ' + label)
+    await act(async () => { item.click(); await wait(40) })
+  }
+  const closeModal = async () => {
+    await act(async () => {
+      window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await wait(40)
+    })
+    assert.equal(host.querySelector('.ap-modal-mask'), null, 'the dialog closed')
+  }
+  const clickDialogButton = async (label) => {
+    const button = [...host.querySelectorAll('.ap-modal-foot button')].find((node) => node.textContent.trim() === label)
+    assert.ok(button, 'dialog button: ' + label)
+    await act(async () => { button.click(); await wait(200) })
+  }
+  try {
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, { ...props, scope: { sessionId: baseId, cwd: '/tmp' }, tab: null }))
+      await wait(160)
+    })
+    assert.ok(panel(), 'the real left panel mounted')
+
+    // F-02: a text/link drag never arms the overlay or swallows the drop.
+    for (const type of ['dragenter', 'dragover']) {
+      const event = dragEvent(type, [], ['text/plain'])
+      await act(async () => { panel().dispatchEvent(event); await wait(10) })
+      assert.equal(event.defaultPrevented, false, `a text ${type} is not prevented`)
+      assert.equal(event.cancelBubble, false, `a text ${type} is not stopped`)
+      assert.equal(host.querySelector('.ap-drop'), null, `a text ${type} does not arm the overlay`)
+    }
+    const textDrop = dragEvent('drop', [], ['text/plain'])
+    await act(async () => { panel().dispatchEvent(textDrop); await wait(20) })
+    assert.equal(textDrop.defaultPrevented, false, 'a text drop is not prevented')
+    assert.equal(textDrop.cancelBubble, false, 'a text drop is not stopped')
+    assert.equal(uploads.length, 0, 'a text drop uploads nothing')
+    assert.equal(host.querySelector('.ap-drop'), null, 'a text drop shows no overlay')
+    const linkDrop = dragEvent('drop', [], ['text/uri-list'])
+    await act(async () => { panel().dispatchEvent(linkDrop); await wait(10) })
+    assert.equal(linkDrop.defaultPrevented, false, 'a link drop is not claimed')
+    const idleLeave = new window.Event('dragleave', { bubbles: true, cancelable: true })
+    await act(async () => { panel().dispatchEvent(idleLeave); await wait(0) })
+    assert.equal(idleLeave.cancelBubble, false, 'dragleave with nothing dragging is left alone')
+
+    // F-02: a real file drag still shows the overlay and uploads; dragleave clears it.
+    const enterTwo = dragEvent('dragenter', [makeFile('a.sav'), makeFile('b.sav')])
+    await act(async () => { panel().dispatchEvent(enterTwo); await wait(10) })
+    assert.ok(host.querySelector('.ap-drop'), 'a file drag shows the drop overlay')
+    assert.equal(enterTwo.defaultPrevented, true, 'a file dragenter is claimed')
+    const leaveTwo = new window.Event('dragleave', { bubbles: true, cancelable: true })
+    Object.defineProperty(leaveTwo, 'dataTransfer', { value: { files: [makeFile('a.sav')], types: ['Files'] } })
+    await act(async () => { panel().dispatchEvent(leaveTwo); await wait(10) })
+    assert.equal(host.querySelector('.ap-drop'), null, 'leaving the panel clears the overlay')
+
+    // F-03: empty dataset, two .sav dropped at once -> two independent documents.
+    const dropTwo = dragEvent('drop', [makeFile('a.sav'), makeFile('b.sav')])
+    await act(async () => { panel().dispatchEvent(dropTwo); await wait(220) })
+    assert.equal(dropTwo.defaultPrevented, true, 'a file drop is claimed')
+    assert.equal(host.querySelector('.ap-drop'), null, 'the overlay clears after the drop')
+    assert.equal(uploads.length, 2, 'both files are uploaded')
+    assert.equal(opens.length, 2, 'both files are opened')
+    assert.equal(opens[0].sessionId, baseId, 'the first file opens in the base document')
+    assert.notEqual(opens[1].sessionId, baseId, 'the second file gets its own document id')
+    assert.equal(opens[1].sessionId.startsWith(baseId + '~'), true, 'the second document id is namespaced under the base session')
+    assert.deepEqual(opens.map((entry) => entry.path), ['/work/uploads/1234567890-a.sav', '/work/uploads/1234567890-b.sav'], 'each file opens its own upload copy')
+    assert.equal(host.querySelectorAll('.ap-doctab').length, 2, 'the left panel lists two documents')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /a\.sav.*b\.sav/, 'the summary names both dropped files')
+
+    // F-03: with an existing dataset, two dropped files still become two documents.
+    const docsBefore = host.querySelectorAll('.ap-doctab').length
+    const opensBefore = opens.length
+    const dropMore = dragEvent('drop', [makeFile('c.sav'), makeFile('d.sav')])
+    await act(async () => { panel().dispatchEvent(dropMore); await wait(220) })
+    assert.equal(opens.length, opensBefore + 2, 'two more files open')
+    assert.equal(new Set(opens.slice(opensBefore).map((entry) => entry.sessionId)).size, 2, 'each gets a distinct document id')
+    assert.equal(opens.slice(opensBefore).every((entry) => entry.sessionId.startsWith(baseId + '~')), true, 'new documents are namespaced')
+    assert.equal(host.querySelectorAll('.ap-doctab').length, docsBefore + 2, 'the existing dataset is kept and two documents added')
+
+    // F-03: two CSV drops queue the import dialogs instead of overwriting each other.
+    const uploadsBeforeCsv = uploads.length
+    const opensBeforeCsv = opens.length
+    const dropCsv = dragEvent('drop', [makeFile('e1.csv'), makeFile('e2.csv')])
+    await act(async () => { panel().dispatchEvent(dropCsv); await wait(160) })
+    assert.equal(uploads.length, uploadsBeforeCsv + 2, 'both CSV files upload before the dialogs')
+    assert.equal(host.querySelectorAll('.ap-modal-mask').length, 1, 'only one import dialog is shown at a time')
+    assert.match(host.querySelector('.ap-modal').textContent, /e1\.csv/, 'the first import dialog belongs to the first file')
+    await clickDialogButton('导入')
+    assert.equal(opens.length, opensBeforeCsv + 1, 'confirming the first dialog imports the first CSV')
+    assert.ok(opens.at(-1).path.endsWith('e1.csv'), 'the first import opens e1.csv')
+    assert.equal(opens.at(-1).options?.encoding, 'auto', 'the import options travel with the CSV open')
+    assert.equal(opens.at(-1).options?.hasHeader, true, 'the import header choice travels with the CSV open')
+    assert.equal(host.querySelectorAll('.ap-modal-mask').length, 1, 'the second import dialog is now shown')
+    assert.match(host.querySelector('.ap-modal').textContent, /e2\.csv/, 'the second import dialog belongs to the second file')
+    await clickDialogButton('导入')
+    assert.equal(opens.length, opensBeforeCsv + 2, 'confirming the second dialog imports the second CSV')
+    assert.ok(opens.at(-1).path.endsWith('e2.csv'), 'the second import opens e2.csv')
+    assert.equal(new Set(opens.slice(opensBeforeCsv).map((entry) => entry.sessionId)).size, 2, 'the two CSV imports get separate documents')
+    assert.equal(host.querySelectorAll('.ap-modal-mask').length, 0, 'the import queue is drained')
+
+    // F-03: cancelling a queued import still surfaces the next file.
+    const opensBeforeCancel = opens.length
+    const dropCancel = dragEvent('drop', [makeFile('f1.csv'), makeFile('f2.csv')])
+    await act(async () => { panel().dispatchEvent(dropCancel); await wait(160) })
+    assert.match(host.querySelector('.ap-modal').textContent, /f1\.csv/, 'the first queued dialog is f1.csv')
+    await clickDialogButton('取消')
+    assert.equal(opens.length, opensBeforeCancel, 'cancelling imports nothing')
+    assert.equal(host.querySelectorAll('.ap-modal-mask').length, 1, 'cancelling shows the next queued dialog')
+    assert.match(host.querySelector('.ap-modal').textContent, /f2\.csv/, 'the next queued dialog is f2.csv')
+    await clickDialogButton('取消')
+    assert.equal(host.querySelectorAll('.ap-modal-mask').length, 0, 'the cancel queue is drained')
+    assert.equal(opens.length, opensBeforeCancel, 'no queued CSV was opened after cancelling both')
+
+    // L-05: a dialog the user opens while an import confirm awaits is not overwritten by the queue.
+    const opensBeforeOverlap = opens.length
+    let releaseImport
+    openGate = new Promise((resolve) => { releaseImport = resolve })
+    openGateName = 'h1.csv'
+    const dropOverlap = dragEvent('drop', [makeFile('h1.csv'), makeFile('h2.csv')])
+    await act(async () => { panel().dispatchEvent(dropOverlap); await wait(160) })
+    assert.match(host.querySelector('.ap-modal').textContent, /h1\.csv/, 'the first dialog is h1.csv before the confirm')
+    const overlapImport = [...host.querySelectorAll('.ap-modal-foot button')].find((node) => node.textContent.trim() === '导入')
+    assert.ok(overlapImport, 'the import button exists')
+    await act(async () => { overlapImport.click(); await wait(80) })
+    assert.equal(opens.length, opensBeforeOverlap + 1, 'the confirm started the first import')
+    assert.equal(host.querySelectorAll('.ap-modal-mask').length, 0, 'the import dialog closed while the open request is pending')
+    await openSettings('反馈…')
+    assert.match(host.querySelector('.ap-modal')?.textContent ?? '', /诊断信息/, 'the user opened Feedback while the import awaits')
+    await act(async () => { releaseImport(); await wait(220) })
+    assert.match(host.querySelector('.ap-modal')?.textContent ?? '', /诊断信息/, 'the finished import does not overwrite the user-opened dialog')
+    assert.ok(opens.at(-1).path.endsWith('h1.csv'), 'the first import completed in the background')
+    assert.equal(opens.length, opensBeforeOverlap + 1, 'the queued second import waits until the user dialog closes')
+    await act(async () => {
+      window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await wait(100)
+    })
+    assert.equal(host.querySelectorAll('.ap-modal-mask').length, 1, 'closing the user dialog advances the queued import dialog')
+    assert.match(host.querySelector('.ap-modal')?.textContent ?? '', /h2\.csv/, 'the queued dialog belongs to h2.csv')
+    await clickDialogButton('导入')
+    assert.equal(opens.length, opensBeforeOverlap + 2, 'confirming the queued dialog imports h2.csv')
+    assert.ok(opens.at(-1).path.endsWith('h2.csv'), 'the second queued import is not lost')
+    assert.equal(host.querySelectorAll('.ap-modal-mask').length, 0, 'the overlapping import queue drained')
+
+    // F-03: a failed upload does not hide later files or overwrite the error.
+    uploadMode = 'fail-name'
+    const uploadsBeforeFail = uploads.length
+    const opensBeforeFail = opens.length
+    const partialDrop = dragEvent('drop', [makeFile('bad.sav'), makeFile('good.sav')])
+    await act(async () => { panel().dispatchEvent(partialDrop); await wait(220) })
+    assert.equal(uploads.length, uploadsBeforeFail + 2, 'every dropped file is attempted')
+    assert.equal(opens.length, opensBeforeFail + 1, 'the later file still opens after the failure')
+    assert.ok(opens.at(-1).path.endsWith('good.sav'), 'the successful file is good.sav')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /bad\.sav/, 'the error names the failed file')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /磁盘已满/, 'the error carries the host message')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /good\.sav/, 'the success is still shown')
+    uploadMode = 'open-fail'
+    const uploadsBeforeOpenFail = uploads.length
+    const opensBeforeOpenFail = opens.length
+    const openFailDrop = dragEvent('drop', [makeFile('broken.sav'), makeFile('fine.sav')])
+    await act(async () => { panel().dispatchEvent(openFailDrop); await wait(220) })
+    assert.equal(uploads.length, uploadsBeforeOpenFail + 2, 'both files upload')
+    assert.equal(opens.length, opensBeforeOpenFail + 2, 'both open attempts are recorded')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /已上传但未能打开/, 'an upload that cannot be opened is reported')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /broken\.sav/, 'the unopened file is named')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /fine\.sav/, 'the opened file is named too')
+    uploadMode = 'ok'
+
+    // F-03: three files in one drop all open even though each one switches the active document.
+    const uploadsBeforeTriple = uploads.length
+    const opensBeforeTriple = opens.length
+    const docsBeforeTriple = host.querySelectorAll('.ap-doctab').length
+    const tripleDrop = dragEvent('drop', [makeFile('g1.sav'), makeFile('g2.sav'), makeFile('g3.sav')])
+    await act(async () => { panel().dispatchEvent(tripleDrop); await wait(320) })
+    assert.equal(uploads.length, uploadsBeforeTriple + 3, 'all three files upload')
+    assert.equal(opens.length, opensBeforeTriple + 3, 'a batch drop does not abort after switching to its own new document')
+    assert.equal(new Set(opens.slice(opensBeforeTriple).map((entry) => entry.sessionId)).size, 3, 'all three open into distinct documents')
+    assert.equal(host.querySelectorAll('.ap-doctab').length, docsBeforeTriple + 3, 'all three documents are listed')
+
+    // F-06 (left panel): a visible dialog blocks file drops on its mask until closed.
+    await openSettings('反馈…')
+    const mask = host.querySelector('.ap-modal-mask')
+    assert.ok(mask, 'the feedback dialog is open in the left panel')
+    const uploadsAtModal = uploads.length
+    const opensAtModal = opens.length
+    const modalEnter = dragEvent('dragenter', [makeFile('behind.sav')])
+    await act(async () => { mask.dispatchEvent(modalEnter); await wait(20) })
+    assert.equal(modalEnter.defaultPrevented, false, 'a file drag over a visible modal is not claimed by the panel')
+    assert.equal(host.querySelector('.ap-drop'), null, 'the modal does not arm the panel overlay')
+    const modalDrop = dragEvent('drop', [makeFile('behind.sav')])
+    await act(async () => { mask.dispatchEvent(modalDrop); await wait(60) })
+    assert.equal(modalDrop.defaultPrevented, false, 'a file drop on a visible modal is left to the host guard')
+    assert.equal(uploads.length, uploadsAtModal, 'a visible modal blocks the left-panel upload')
+    assert.equal(opens.length, opensAtModal, 'a visible modal opens no document')
+    await closeModal()
+    const afterModalDrop = dragEvent('drop', [makeFile('recovered-left.sav')])
+    await act(async () => { panel().dispatchEvent(afterModalDrop); await wait(220) })
+    assert.equal(afterModalDrop.defaultPrevented, true, 'the drop is claimed again after closing the dialog')
+    assert.equal(uploads.length, uploadsAtModal + 1, 'the drop uploads after closing the dialog')
+    assert.equal(opens.length, opensAtModal + 1, 'the drop opens after closing the dialog')
+  } finally {
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.document.querySelectorAll('.ap-drop-toast').forEach((node) => node.remove())
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  F-02/F-03/F-06 left panel drag-drop: non-file drags ignored, multi-file targets and CSV dialog queue, failure summary, modal block')
+}
+
+// F-07 / F-08: Feedback/About show the real dataDir from api/state, and the
+// clipboard fallback reports failure when execCommand('copy') returns false.
+{
+  const wait = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  const customDir = '/tmp/custom-home/analytics'
+  const state = {
+    id: 'session-dir', version: '1.2.3',
+    engine: { version: '2.1.3', source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: null, items: [], importNotes: [], log: [], mrSets: [], splitBy: [],
+    history: { undo: 0, redo: 0 }, tableStyle: 'three-line', maxRows: null, maxExportRows: null,
+    locale: 'zh', signal: { id: 'session-dir', items: 0 },
+  }
+  let stateDataDir = customDir
+  window.fetch = async (url) => {
+    const target = String(url)
+    if (target.includes('api/state')) {
+      return answer({ ok: true, ...(stateDataDir !== undefined ? { dataDir: stateDataDir } : {}), state })
+    }
+    if (target.includes('api/heartbeat')) return answer({ ok: true, signal: state.signal })
+    return answer({ ok: true, state })
+  }
+  globalThis.fetch = window.fetch
+  const savedClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+  const savedExecCommand = Object.getOwnPropertyDescriptor(window.document, 'execCommand')
+  const savedPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform')
+  Object.defineProperty(window.navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  const openSettings = async (label) => {
+    const menu = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '设置')
+    assert.ok(menu, 'the panel has a 设置 menu')
+    await act(async () => { menu.click(); await wait(20) })
+    const item = [...host.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.trim() === label)
+    assert.ok(item, '设置 offers ' + label)
+    await act(async () => { item.click(); await wait(40) })
+  }
+  const closeModal = async () => {
+    await act(async () => {
+      window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      await wait(40)
+    })
+    assert.equal(host.querySelector('.ap-modal-mask'), null, 'the dialog closed')
+  }
+  try {
+    assert.equal(hooks.stateOf({ ok: true, dataDir: customDir, state: { id: 's' } }).dataDir, customDir, 'stateOf keeps the server dataDir')
+    assert.equal(hooks.stateOf({ ok: true, state: { id: 's' } }).dataDir, undefined, 'stateOf without dataDir leaves it absent')
+    await act(async () => {
+      root.render(React.createElement(registered.tabs[0].component, { ...props, scope: { sessionId: 'session-dir', cwd: '/tmp' }, tab: null }))
+      await wait(160)
+    })
+    await openSettings('反馈…')
+    assert.match(host.querySelector('.ap-feedback-diag')?.textContent ?? '', /数据目录：\/tmp\/custom-home\/analytics/, 'feedback diagnostics show the server dataDir')
+    await closeModal()
+    await openSettings('关于本插件…')
+    assert.match(host.querySelector('.ap-about')?.textContent ?? '', /数据目录：\/tmp\/custom-home\/analytics/, 'about shows the server dataDir')
+    await closeModal()
+
+    await openSettings('反馈…')
+    Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: undefined })
+    let execResult = false
+    const execCalls = []
+    const textareaCounts = []
+    Object.defineProperty(window.document, 'execCommand', {
+      configurable: true,
+      value: (command) => {
+        execCalls.push(command)
+        textareaCounts.push(window.document.querySelectorAll('textarea').length)
+        return execResult
+      },
+    })
+    const copyDiag = [...host.querySelectorAll('button')].find((node) => node.textContent.trim() === '复制诊断信息')
+    assert.ok(copyDiag, 'the feedback dialog has 复制诊断信息')
+    const textareasBefore = window.document.querySelectorAll('textarea').length
+    assert.equal(textareasBefore, 0, 'the feedback dialog holds no textarea before copying')
+    await act(async () => { copyDiag.click(); await wait(30) })
+    assert.deepEqual(execCalls, ['copy'], 'the fallback calls execCommand(copy)')
+    assert.equal(textareaCounts[0], 1, 'the fallback textarea exists while copying')
+    assert.equal(window.document.querySelectorAll('textarea').length, 0, 'the fallback textarea is removed after failure')
+    assert.match(host.querySelector('.ap-toast')?.textContent ?? '', /复制失败：浏览器拒绝了复制/, 'a refused copy reports failure')
+    assert.equal((host.querySelector('.ap-toast')?.textContent ?? '').includes('已复制到剪贴板'), false, 'a refused copy is not reported as success')
+    execResult = true
+    await act(async () => { copyDiag.click(); await wait(30) })
+    assert.equal(execCalls.length, 2, 'the fallback tries again')
+    assert.equal(textareaCounts[1], 1, 'the fallback textarea exists while copying successfully')
+    assert.equal(window.document.querySelectorAll('textarea').length, 0, 'the fallback textarea is removed after success')
+    assert.equal(host.querySelector('.ap-toast')?.textContent, '已复制到剪贴板', 'a successful fallback says it copied')
+    await closeModal()
+  } finally {
+    if (savedExecCommand) Object.defineProperty(window.document, 'execCommand', savedExecCommand)
+    else delete window.document.execCommand
+    if (savedClipboard) Object.defineProperty(window.navigator, 'clipboard', savedClipboard)
+    else delete window.navigator.clipboard
+    if (savedPlatform) Object.defineProperty(window.navigator, 'platform', savedPlatform)
+    else delete window.navigator.platform
+    await act(async () => { root.unmount() })
+    host.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+  console.log('ok  F-07/F-08 real dataDir in Feedback/About and execCommand copy fallback success/failure')
 }
 
 // CSS and dictionary guards for the fixes jsdom cannot compute (color-mix,

@@ -694,13 +694,22 @@ const SHORTCUTS = [
     // on different documents must not leak revisions, cwd, grid selection,
     // menu actions or export payloads into each other.
     function createApiScope() {
-      return { writer: createWriter(), knownRevision: null, activeCwd: undefined, gridCommands: null, itemCsv: null }
+      return { writer: createWriter(), knownRevision: null, activeCwd: undefined, dataDir: '', gridCommands: null, itemCsv: null, timeoutMs: 0 }
     }
     const DEFAULT_SCOPE = createApiScope()
 
     // A hung request used to freeze the panel for good: the poll skipped while
     // busy and never ran again. Every call gets a deadline instead.
     const API_TIMEOUT_MS = 180000
+    const API_TIMEOUT_MARGIN_MS = 30000
+    let CONFIGURED_RUN_TIMEOUT_MS = 0
+
+    function apiTimeoutMs(scope) {
+      const configured = Number(scope?.timeoutMs) || CONFIGURED_RUN_TIMEOUT_MS
+      return Number.isFinite(configured) && configured > 0
+        ? Math.max(API_TIMEOUT_MS, configured + API_TIMEOUT_MARGIN_MS)
+        : API_TIMEOUT_MS
+    }
 
     async function apiRequest(scope, path, body) {
       const base = body !== undefined && scope.activeCwd && body.cwd === undefined
@@ -719,8 +728,10 @@ const SHORTCUTS = [
         }
         : base
       const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS)
+      const timeoutMs = apiTimeoutMs(scope)
+      const timer = setTimeout(() => controller.abort(), timeoutMs)
       let response
+      let text
       try {
         response = await fetch(apiUrl(path), {
           method: body === undefined ? 'GET' : 'POST',
@@ -729,15 +740,15 @@ const SHORTCUTS = [
           signal: controller.signal,
           body: body === undefined ? undefined : JSON.stringify(payload),
         })
+        text = await response.text()
       } catch (error) {
         if (error?.name === 'AbortError') {
-          throw new Error(tr('请求超时（{0} 秒没有回复）：宿主可能正忙，稍后再试', Math.round(API_TIMEOUT_MS / 1000)))
+          throw new Error(tr('请求超时（{0} 秒没有回复）：宿主可能正忙，稍后再试', Math.round(timeoutMs / 1000)))
         }
         throw error
       } finally {
         clearTimeout(timer)
       }
-      const text = await response.text()
       let value
       try {
         value = JSON.parse(text)
@@ -763,6 +774,9 @@ const SHORTCUTS = [
       // actually read rather than against the previous render.
       const answered = value?.state ?? value?.result?.state
       if (answered && Number.isFinite(Number(answered.revision))) scope.knownRevision = Number(answered.revision)
+      if (scope && value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'dataDir')) {
+        scope.dataDir = typeof value.dataDir === 'string' ? value.dataDir : ''
+      }
       return value
     }
 
@@ -802,7 +816,10 @@ const SHORTCUTS = [
 
     function stateOf(value) {
       if (value && typeof value === 'object') {
-        if (value.state && typeof value.state === 'object') return value.state
+        if (value.state && typeof value.state === 'object') {
+          const dataDir = typeof value.dataDir === 'string' ? value.dataDir : ''
+          return dataDir ? { ...value.state, dataDir } : value.state
+        }
         if (Array.isArray(value.items) && value.dataset) return value
       }
       throw new Error('宿主返回的数据形状不认识：需要 { ok:true, state:{…} }，或者直接给状态对象')
@@ -1472,6 +1489,15 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       for (let current = node; current && current.nodeType === 1; current = current.parentElement) {
         if (current.hasAttribute?.('hidden') || current.hasAttribute?.('inert') || current.inert === true) return true
         if (current.getAttribute?.('aria-hidden') === 'true') return true
+        if (current.style?.display === 'none' || current.style?.visibility === 'hidden') return true
+      }
+      return false
+    }
+
+    function visibleModalOpen() {
+      if (typeof document === 'undefined') return false
+      for (const node of document.querySelectorAll('[role="dialog"][aria-modal="true"], .ap-modal-mask, .ap-modal')) {
+        if (!hiddenByAncestor(node)) return true
       }
       return false
     }
@@ -1632,6 +1658,11 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       const kind = preview?.kind ?? 'delimited'
       const failed = previewError ? h('div', { className: 'ap-error' }, previewError) : null
       const columns = preview?.columns ?? []
+      const columnSignature = columns.map((column) => `${column.name}\u0000${column.type}`).join('\u0001')
+      useEffect(() => {
+        setNames({})
+        setTypes({})
+      }, [columnSignature])
       const settings = () => ({
         encoding,
         delimiter,
@@ -1797,6 +1828,19 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
      * left intact (thead, colgroup, the first rows) and the table is closed, and
      * browsers auto-close whatever container was still open.
      */
+    function markNumericTds(html) {
+      return String(html ?? '').replace(/<td(\s[^>]*)?>([\s\S]*?)<\/td>/gi, (whole, attrs = '', inner) => {
+        const plain = inner.replace(/<[^>]+>/g, '').trim()
+        if (!plain || !isNumericCell(plain)) return whole
+        if (/\bclass\s*=/.test(attrs)) {
+          return `<td${attrs.replace(/class\s*=\s*(["'])(.*?)\1/i, (match, quote, value) => (
+            /(?:^|\s)ap-num(?:\s|$)/.test(value) ? match : `class=${quote}${value} ap-num${quote}`
+          ))}>${inner}</td>`
+        }
+        return `<td${attrs} class="ap-num">${inner}</td>`
+      })
+    }
+
     function truncateTableHtml(html, limit = PREVIEW_ROWS) {
       const text = String(html ?? '')
       // PSPP writes the header row inside <tbody> as a row of <th> cells, and a
@@ -1813,9 +1857,9 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
         headerRows += 1
       }
       const total = Math.max(0, rows.length - headerRows)
-      if (limit <= 0 || total <= limit) return { html: text, total, shown: total }
+      if (limit <= 0 || total <= limit) return { html: markNumericTds(text), total, shown: total }
       const cut = rows[headerRows + limit]?.at ?? text.length
-      return { html: `${text.slice(0, cut)}</table>`, total, shown: limit }
+      return { html: markNumericTds(`${text.slice(0, cut)}</table>`), total, shown: limit }
     }
 
     /**
@@ -1866,6 +1910,28 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       })
     }
 
+    function htmlTableMatrix(html) {
+      if (typeof html !== 'string' || !/<table\b/i.test(html)) return null
+      try {
+        const doc = new window.DOMParser().parseFromString(html, 'text/html')
+        const table = doc.querySelector('table')
+        if (!table) return null
+        const rows = [...table.querySelectorAll('tr')].map((row) => [...row.querySelectorAll('th, td')]
+          .map((cell) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim()))
+        return rows.length > 0 ? rows : null
+      } catch {
+        return null
+      }
+    }
+
+    function tableMatrixOf(item) {
+      const matrix = effectiveTableMatrix(item)
+      if (Array.isArray(matrix) && matrix.length > 0) return matrix
+      const fromHtml = htmlTableMatrix(item?.table?.html ?? item?.html)
+      if (fromHtml) return fromHtml
+      return Array.isArray(matrix) ? matrix : []
+    }
+
     function localizedTableCaption(item) {
       const edited = String(item?.table?.edits?.caption ?? '').trim()
       if (edited) return edited
@@ -1896,16 +1962,8 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
         const firstFoot = rows.findIndex((row) => row.at >= footAt)
         if (firstFoot > headerRows) bodyEnd = firstFoot
       }
-      const markNumeric = (rowHtml) => String(rowHtml).replace(/<td(\s[^>]*)?>([\s\S]*?)<\/td>/gi, (whole, attrs = '', inner) => {
-        const plain = inner.replace(/<[^>]+>/g, '').trim()
-        if (!plain || !isNumericCell(plain)) return whole
-        if (/\bclass\s*=/.test(attrs)) {
-          return `<td${attrs.replace(/class\s*=\s*(["'])(.*?)\1/i, (match, quote, value) => `class=${quote}${value} ap-num${quote}`)}>${inner}</td>`
-        }
-        return `<td${attrs} class="ap-num">${inner}</td>`
-      })
       const originalBody = rows.slice(headerRows, bodyEnd)
-      const body = originalBody.map((row) => ({ ...row, html: markNumeric(row.html) }))
+      const body = originalBody.map((row) => ({ ...row, html: markNumericTds(row.html) }))
       if (body.length === 0) return null
       const first = rows[headerRows]
       const last = originalBody[originalBody.length - 1]
@@ -1959,7 +2017,8 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
      * the rest behind a scrollbar that is not there.
      */
     function VirtualTable({ html }) {
-      const split = useMemo(() => splitTableHtml(html), [html])
+      const marked = useMemo(() => markNumericTds(html), [html])
+      const split = useMemo(() => splitTableHtml(marked), [marked])
       const scrollRef = useRef(null)
       const [box, setBox] = useState({ height: VIRT_VIEWPORT_PX, top: 0, rowHeight: VIRT_ROW_PX })
       // Height and offset only: this runs on every scroll event, so it must not
@@ -2007,7 +2066,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
           key: 'table',
           ref: scrollRef,
           className: 'ap-table-wrap',
-          dangerouslySetInnerHTML: { __html: html },
+          dangerouslySetInnerHTML: { __html: marked },
         })
       }
       const height = Math.max(VIRT_ROW_PX, Math.min(box.height, VIRT_VIEWPORT_PX))
@@ -3508,18 +3567,25 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       const numeric = variables.filter((variable) => variable.type === 'numeric')
       const [chosen, setChosen] = useState(() => (defaults?.variables ?? [])
         .filter((name) => numeric.some((variable) => variable.name === name)))
-      const [controls, setControls] = useState(() => (defaults?.controls ?? [])
-        .filter((name) => numeric.some((variable) => variable.name === name)))
+      const [controls, setControls] = useState(() => {
+        const chosenNames = new Set(defaults?.variables ?? [])
+        return (defaults?.controls ?? [])
+          .filter((name) => numeric.some((variable) => variable.name === name) && !chosenNames.has(name))
+      })
       const [layout, setLayout] = useState(defaults?.layout ?? 'rows')
-      const toggle = (list, setList) => (name) => setList(list.includes(name)
+      const toggleChosen = (name) => {
+        setChosen((list) => (list.includes(name) ? list.filter((entry) => entry !== name) : [...list, name]))
+        setControls((list) => list.filter((entry) => entry !== name))
+      }
+      const toggleControl = (name) => setControls((list) => (list.includes(name)
         ? list.filter((entry) => entry !== name)
-        : [...list, name])
+        : [...list, name]))
       return h(Modal, {
         title: '偏相关',
         wide: true,
         okDisabled: chosen.length < 2,
         onCancel: onClose,
-        onOk: () => onRun({ variables: chosen, controls, layout }),
+        onOk: () => onRun({ variables: chosen, controls: controls.filter((name) => !chosen.includes(name)), layout }),
       },
       h('div', { className: 'ap-dlg' },
         h('div', { className: 'ap-dlg-left' }, h('div', { className: 'ap-dlg-caption' }, '分析变量（至少两个）'),
@@ -3529,7 +3595,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
               key: variable.name,
               className: `ap-chip${chosen.includes(variable.name) ? ' ap-chip-on' : ''}`,
               title: variable.label ?? '',
-              onClick: () => toggle(chosen, setChosen)(variable.name),
+              onClick: () => toggleChosen(variable.name),
               translate: false,
             }, variable.name)))),
         h('div', { className: 'ap-dlg-right' },
@@ -3543,7 +3609,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
                   key: variable.name,
                   className: `ap-chip${controls.includes(variable.name) ? ' ap-chip-on' : ''}`,
                   title: variable.label ?? '',
-                  onClick: () => toggle(controls, setControls)(variable.name),
+                  onClick: () => toggleControl(variable.name),
                   translate: false,
                 }, variable.name)))),
           h('div', { className: 'ap-dlg-box' },
@@ -3817,7 +3883,7 @@ function normalizeChoices(list) {
         if (!field.required) return true
         const value = values[field.key]
         if (field.kind === 'values') {
-          const chosen = Array.isArray(value) ? value : String(value ?? '').trim() ? [String(value)] : []
+          const chosen = Array.isArray(value) ? value : (String(value ?? '').match(/'[^']*'|\S+/g) ?? [])
           return chosen.length >= 2
         }
         return Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null && String(value) !== ''
@@ -3880,14 +3946,12 @@ function normalizeChoices(list) {
       const fieldBox = (field) => {
         if (field.kind === 'values') {
           const choices = valueChoices(field)
-          const chosen = Array.isArray(values[field.key]) ? values[field.key] : []
+          const rawValue = values[field.key]
+          const chosen = Array.isArray(rawValue)
+            ? rawValue.map(String)
+            : (String(rawValue ?? '').trim() ? (String(rawValue).match(/'[^']*'|\S+/g) ?? []).map((token) => token.replace(/^'(.*)'$/, '$1')) : [])
           const chips = choices.length === 0
-            ? h('input', {
-              type: 'text',
-              value: Array.isArray(values[field.key]) ? values[field.key].join(' ') : (values[field.key] ?? ''),
-              placeholder: field.placeholder ?? '1 2',
-              onChange: (event) => setValue(field.key, event.target.value),
-            })
+            ? null
             : h('div', { className: 'ap-dlg-chips' }, choices.map((choice) => h('label', {
               key: choice.value,
               className: `ap-chip ${chosen.includes(choice.value) ? 'ap-chip-on' : ''}`,
@@ -3905,9 +3969,19 @@ function normalizeChoices(list) {
               },
             }),
             choice.label === choice.value ? choice.value : `${choice.value} = ${choice.label}`)))
+          const input = h('input', {
+            type: 'text',
+            className: 'ap-dlg-values',
+            value: Array.isArray(rawValue) ? rawValue.join(' ') : String(rawValue ?? ''),
+            placeholder: field.placeholder ?? '1 2',
+            'aria-label': field.label,
+            style: choices.length > 0 ? { marginTop: 6 } : undefined,
+            onChange: (event) => setValue(field.key, event.target.value),
+          })
           return h('div', { key: field.key, className: 'ap-dlg-box ap-dlg-form' },
             h('div', { className: 'ap-dlg-caption' }, field.label),
             chips,
+            input,
             field.hint ? h('div', { className: 'ap-hint' }, field.hint) : null)
         }
         if (field.kind === 'text' || field.kind === 'number' || field.kind === 'select') {
@@ -5430,6 +5504,7 @@ function normalizeChoices(list) {
     function SyntaxEditor({ value, onChange, onRun, placeholder, variableNames = [] }) {
       const preRef = useRef(null)
       const gutterRef = useRef(null)
+      const inputRef = useRef(null)
       const [completions, setCompletions] = useState([])
       const [completionIndex, setCompletionIndex] = useState(0)
       const refreshCompletions = (text, caret) => {
@@ -5437,7 +5512,7 @@ function normalizeChoices(list) {
         setCompletionIndex(0)
       }
       const accept = (item) => {
-        const target = document.querySelector('.ap-code-input')
+        const target = inputRef.current
         const caret = target?.selectionStart ?? value.length
         if (!item) return
         const word = /[A-Za-z_][A-Za-z0-9_]*$/.exec(value.slice(0, caret))
@@ -5470,6 +5545,7 @@ function normalizeChoices(list) {
           h('pre', { className: 'ap-code-hl', ref: preRef, 'aria-hidden': true, dangerouslySetInnerHTML: { __html: `${html}\n` } }),
           h('textarea', {
             className: 'ap-code-input',
+            ref: inputRef,
             value,
             spellCheck: false,
             wrap: 'off',
@@ -5540,7 +5616,7 @@ function normalizeChoices(list) {
     const SPARE_COLUMN_WIDTH = 96
     const SPARE_ROWS = 40
 
-    function DataGrid({ variables, rows, rowOffset = 0, total, commandScope = null, pageVersion = 0, selectionEpoch = 0, onLoadMore, onEdit, selected, onSelect, showLabels, gridLines = true, widths = {}, onWidth, onPaste, onNewVariable, onMoveVariable, onCellMenu, rowHeight: rowHeightProp = 22, freeze = { rows: true, cols: true } }) {
+    function DataGrid({ variables, rows, rowOffset = 0, total, commandScope = null, pageVersion = 0, selectionEpoch = 0, onLoadMore, onEdit, selected, onSelect, showLabels, gridLines = true, widths = {}, onWidth, onPaste, onNewVariable, onMoveVariable, onCellMenu, onNotify, rowHeight: rowHeightProp = 22, freeze = { rows: true, cols: true } }) {
       // SPSS lines every cell up by the variable's own alignment setting: the
       // sheet defaults to right for numbers and left for text, and switching a
       // variable to 「左」 must win over that default.
@@ -5697,7 +5773,7 @@ function normalizeChoices(list) {
             return
           }
           event.preventDefault()
-          setEditing({ row: cell.row, column: cell.column, seed: event.key })
+          setEditing({ row: cell.row, column: cell.column, value: event.key })
         }
         wrap.addEventListener('keydown', onKey)
         return () => wrap.removeEventListener('keydown', onKey)
@@ -5728,9 +5804,10 @@ function normalizeChoices(list) {
         let items = []
         try { items = await navigator.clipboard.read() } catch { return null }
         for (const item of items) {
-          if (!item.types.includes('text/html')) continue
-          const html = await item.getType('text/html').then((blob) => blob.text())
-          const doc = new DOMParser().parseFromString(html, 'text/html')
+          if (!item.types?.includes?.('text/html')) continue
+          let html = ''
+          try { html = await item.getType('text/html').then((blob) => blob.text()) } catch { continue }
+          const doc = new window.DOMParser().parseFromString(html, 'text/html')
           const table = doc.querySelector('table')
           if (!table) continue
           const grid = []
@@ -5763,35 +5840,49 @@ function normalizeChoices(list) {
         return true
       }
       const pasteFromClipboard = async () => {
-        const active = effectiveSelection
-        if (!active || !navigator.clipboard?.readText) return
-        let text = ''
-        try { text = await navigator.clipboard.readText() } catch { return }
-        if (!text) return
-        const htmlGrid = await readClipboardTable()
-        let lines = text.replace(/\r\n?/g, '\n').split('\n')
-        while (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
-        if (htmlGrid) lines = htmlGrid.map((line) => line.join('\t'))
-        const startRow = rowOffset + Math.min(active.anchor.row, active.focus.row)
-        const startColumn = Math.min(active.anchor.column, active.focus.column)
-        const cells = []
-        // Columns past the last variable are named V<n> by the host, which
-        // appends them when `extend` is set; the same for cases past the end.
-        let extra = 0
-        lines.forEach((line, offset) => {
-          line.split('\t').forEach((value, index) => {
-            const column = startColumn + index
-            const row = startRow + offset
-            let name = variables[column]?.name
-            if (!name) {
-              extra += column >= variables.length ? 1 : 0
-              name = `\u0000extra-${column}`
-            }
-            cells.push({ row, variable: name, value })
+        try {
+          const active = effectiveSelection
+          if (!active || !navigator.clipboard?.readText) return
+          let text = ''
+          try { text = await navigator.clipboard.readText() } catch {
+            onNotify?.('浏览器没给读剪贴板的权限：先点一下面板再试')
+            return
+          }
+          if (!text) return
+          const htmlGrid = await readClipboardTable().catch(() => null)
+          let lines = text.replace(/\r\n?/g, '\n').split('\n')
+          while (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
+          if (htmlGrid) lines = htmlGrid.map((line) => line.join('\t'))
+          const startRow = rowOffset + Math.min(active.anchor.row, active.focus.row)
+          const startColumn = Math.min(active.anchor.column, active.focus.column)
+          const cells = []
+          // Columns past the last variable are named by the host, which appends
+          // them when `extend` is set. The client predicts the same V<n> names
+          // the host will assign so the whole rectangle can land in one request.
+          const maxColumns = lines.reduce((max, line) => Math.max(max, startColumn + line.split('\t').length), startColumn)
+          const extraNames = new Map()
+          const taken = new Set(variables.map((variable) => variable.name))
+          for (let column = variables.length; column < maxColumns; column += 1) {
+            let index = column + 1
+            while (taken.has(`V${index}`)) index += 1
+            const name = `V${index}`
+            taken.add(name)
+            extraNames.set(column, name)
+          }
+          lines.forEach((line, offset) => {
+            line.split('\t').forEach((value, index) => {
+              const column = startColumn + index
+              const row = startRow + offset
+              const name = variables[column]?.name ?? extraNames.get(column)
+              if (!name) return
+              cells.push({ row, variable: name, value })
+            })
           })
-        })
-        const beyond = lines.some((line, offset) => startRow + offset >= total) || lines.some((line) => startColumn + line.split('\t').length > variables.length)
-        if (cells.length) onPaste?.(cells, { extend: beyond })
+          const beyond = lines.some((line, offset) => startRow + offset >= total) || lines.some((line) => startColumn + line.split('\t').length > variables.length)
+          if (cells.length) await onPaste?.(cells, { extend: beyond })
+        } catch (error) {
+          onNotify?.(error.message)
+        }
       }
 
       // Right-click opens a menu for the cell under the pointer, the way the
@@ -5866,7 +5957,7 @@ function normalizeChoices(list) {
 
       const move = (dRow, dCol) => {
         if (!variables.length) return
-        const base = selected ?? { row: 0, column: 0 }
+        const base = selectedCell() ?? { row: 0, column: 0 }
         const maxRow = Math.max(0, (rows.length || 1) - 1)
         const row = Math.max(0, Math.min(maxRow, base.row + dRow))
         const column = Math.max(0, Math.min(variables.length - 1, base.column + dCol))
@@ -5916,7 +6007,7 @@ function normalizeChoices(list) {
       const spareBase = Math.max((total ?? 0) - rowOffset, rows.length)
       const onKeyDown = (event) => {
         if (editing || !variables.length) return
-        const base = selected ?? { row: 0, column: 0 }
+        const base = selectedCell() ?? { row: 0, column: 0 }
         if ((event.ctrlKey || event.metaKey) && (event.key === 'a' || event.key === 'A')) {
           event.preventDefault()
           setSelection({ anchor: { row: 0, column: 0 }, focus: { row: Math.max(0, rows.length - 1), column: variables.length - 1 }, extras: [] })
@@ -5957,7 +6048,7 @@ function normalizeChoices(list) {
           if (rowOffset + base.row < (total ?? 0)) onEdit?.(base.row, variables[base.column].name, '', { focus: true })
         } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
           // Typing straight into the selected cell, no F2 first.
-          const target = selected
+          const target = selectedCell()
           if (target && rowOffset + target.row < (total ?? 0) && variables[target.column]) {
             event.preventDefault()
             setEditing({ row: target.row, column: target.column, value: event.key })
@@ -6088,6 +6179,7 @@ function normalizeChoices(list) {
                         },
                         onKeyDown: (event) => {
                           if (!editStillCurrent(spare)) return
+                          event.stopPropagation()
                           if (event.key === 'Enter') {
                             event.preventDefault()
                             const text = event.currentTarget.value
@@ -6207,6 +6299,7 @@ function normalizeChoices(list) {
                     },
                     onKeyDown: (event) => {
                       if (!editStillCurrent(spare)) return
+                      event.stopPropagation()
                       if (event.key === 'Enter') {
                         const text = event.currentTarget.value
                         if (text) onNewVariable?.(offset, text, rowIndex)
@@ -6266,6 +6359,16 @@ function normalizeChoices(list) {
       }).join(',')).join('\n')
     }
 
+    function coerceCellDisplay(variables, name, value) {
+      const meta = (variables ?? []).find((entry) => entry.name === name)
+      if (value === '' || value === null || value === undefined) return null
+      if (meta?.type === 'numeric') {
+        const numeric = Number(value)
+        return Number.isFinite(numeric) ? numeric : value
+      }
+      return String(value)
+    }
+
     function saveTextFile(name, text, type = 'text/csv;charset=utf-8') {
       const blob = new Blob([text], { type })
       const url = URL.createObjectURL(blob)
@@ -6288,14 +6391,14 @@ function normalizeChoices(list) {
       area.style.position = 'fixed'
       area.style.opacity = '0'
       document.body.appendChild(area)
-      area.select()
-      document.execCommand('copy')
-      area.remove()
+      try {
+        area.select()
+        if (!document.execCommand('copy')) throw new Error(tr('浏览器拒绝了复制'))
+      } finally {
+        area.remove()
+      }
     }
 
-    // Cells 0-2 are the row number, the name and the type drop-down; the typed
-    // columns start at index 3, in the order of TYPED.
-    const TYPED_COLUMNS = ['name', 'width', 'decimals', 'label', 'missing']
     // Shared by the data sheet and the variable sheet's preview column so the
     // two views can never disagree about which side a value hugs.
     // PSPP gives every numeric variable RIGHT and strings LEFT; that default is
@@ -6366,6 +6469,9 @@ function normalizeChoices(list) {
       // an editor in the focused cell, Enter commits and steps down.
       const [cellEdit, setCellEdit] = useState(null)
       const wrapRef = useRef(null)
+      const variablesRef = useRef(variables)
+      variablesRef.current = variables
+      const jumpHandledRef = useRef(null)
       const focusRow = (index) => {
         const rows = wrapRef.current?.querySelectorAll('tbody tr')
         rows?.[index]?.focus?.()
@@ -6375,8 +6481,12 @@ function normalizeChoices(list) {
       // into view, which is what SPSS does when you jump to a variable.
       useEffect(() => {
         if (!jumpTo?.name) return
-        const index = variables.findIndex((variable) => variable.name === jumpTo.name)
+        const jumpKey = jumpTo.seq ?? jumpTo.name
+        if (jumpHandledRef.current === jumpKey) return
+        const currentVariables = variablesRef.current
+        const index = currentVariables.findIndex((variable) => variable.name === jumpTo.name)
         if (index < 0) return
+        jumpHandledRef.current = jumpKey
         setSelected([jumpTo.name])
         setAnchor(index)
         const row = wrapRef.current?.querySelectorAll('tbody tr')?.[index]
@@ -6407,10 +6517,8 @@ function normalizeChoices(list) {
         window.addEventListener('mousedown', close, true)
         return () => window.removeEventListener('mousedown', close, true)
       }, [menu])
-      // Columns you can type into; the rest are drop-downs or buttons.
-      const TYPED = ['name', 'width', 'decimals', 'label', 'missing']
       const currentOf = (variable, column) => (column === 'label' ? variable.label ?? ''
-        : column === 'missing' ? (variable.missing ?? []).join(' ') : String(variable[column] ?? ''))
+        : column === 'missing' ? missingToText(variable.missing) : String(variable[column] ?? ''))
       useEffect(() => {
         const onArm = (event) => {
           if (!wrapRef.current?.contains(event.target)) return
@@ -6423,16 +6531,17 @@ function normalizeChoices(list) {
           // or from the row itself, so locate the row first, then the cell.
           const row = event.target.closest?.('tr')
           if (!row || row.className.includes('ap-var-new')) return
-          const direct = event.target === row
-          const cell = direct ? row.children[1] : [...row.children].find((entry) => entry.contains(event.target))
-          const column = cell ? TYPED_COLUMNS[cell.cellIndex - 3] : null
+          const cell = event.target.closest?.('td[data-var-column]')
+            ?? (event.target === row ? row.querySelector('td[data-var-column]') : null)
+          const column = cell?.dataset?.varColumn ?? null
           const index = [...wrapRef.current.querySelectorAll('tbody tr')].filter((tr) => !tr.className.includes('ap-var-new')).indexOf(row)
-          if (index < 0 || !column) return
+          const variable = variablesRef.current[index]
+          if (index < 0 || !column || !variable) return
           event.preventDefault()
           event.stopPropagation()
           // Remember what the editor was opened with: its own onCommit closure
           // predates this state update and would compare against a stale copy.
-          openRef.current = { index, column, value: currentOf(variables[index], column) }
+          openRef.current = { index, column, value: currentOf(variable, column) }
           setCellEdit({ index, column, value: event.key })
         }
         window.addEventListener('keydown', onArm, true)
@@ -6440,7 +6549,7 @@ function normalizeChoices(list) {
         // Deliberately no dependency on cellEdit: the listener must always see
         // the freshest state, and re-registering it mid-render would drop the
         // keystroke that opened the editor.
-      }, [variables.length, selected.length])
+      }, [])
       // Typing into the focused cell opens an editor in place; the app-level
       // window listener reaches this even when the focus sits on an input.
       useEffect(() => {
@@ -6474,8 +6583,7 @@ function normalizeChoices(list) {
             const next = typed
             if (next && next !== variable.name) onRename?.(variable.name, next)
           } else if (column === 'missing') {
-            const numbers = raw.split(/[\s,]+/).map((item) => Number(item)).filter((item) => Number.isFinite(item))
-            save(variable.name, 'missing', numbers)
+            save(variable.name, 'missing', parseMissingInput(raw, variable.type))
           } else save(variable.name, column, typed)
         }
         const next = index + step
@@ -6531,6 +6639,7 @@ function normalizeChoices(list) {
       // and so a click into it arms the row for the next keystroke.
       const editable = (column, variable, index, ...content) => h('td', {
         className: 'ap-var-cell',
+        'data-var-column': column,
         // A click on the cell's padding, or on its <select>/value button,
         // arms the editor in place; clicks on the text input are left alone so
         // the caret keeps its position. The window-level listener covers keys
@@ -6677,7 +6786,7 @@ function normalizeChoices(list) {
                   style: { padding: '0 4px', fontSize: 10 },
                   onClick: () => onEditLabels?.(variable),
                 }, Object.keys(variable.valueLabels ?? {}).length ? `${Object.keys(variable.valueLabels).length} 个` : '编辑…')),
-              h('td', { title: JSON.stringify(variable.missing ?? []) },
+              editable('missing', variable, index,
                 h('input', {
                   type: 'text',
                   defaultValue: missingToText(variable.missing),
@@ -6976,6 +7085,8 @@ function normalizeChoices(list) {
         window.addEventListener('mouseup', onUp)
       }
       const [zoom, setZoom] = useState(null)
+      const zoomTimerRef = useRef(0)
+      useEffect(() => () => window.clearTimeout(zoomTimerRef.current), [])
       const [hint, setHint] = useState(null)
       const copyHint = (message) => {
         setHint(message)
@@ -6988,9 +7099,9 @@ function normalizeChoices(list) {
         target?.scrollIntoView({ block: 'start' })
       }, [active])
       // SPSS right-aligns numeric columns. PSPP's table HTML arrives as bare
-      // <td> text with no column type, so the only signal is the cell itself:
-      // after every render, tag the all-number cells. Doing it on the DOM (not
-      // in matrixHtml) keeps the exported HTML byte-identical.
+      // <td> text with no column type, so the table helpers mark all-number
+      // cells as the markup is generated; this pass catches cells left by
+      // other renderers whenever the output content changes.
       useEffect(() => {
         const root = docRef.current
         if (!root) return
@@ -6999,7 +7110,7 @@ function normalizeChoices(list) {
           const text = (cell.textContent ?? '').trim()
           if (text && isNumericCell(text)) cell.classList.add('ap-num')
         }
-      })
+      }, [items, expandedTables, collapsed])
       if (!items.length) {
         return h('div', { className: 'ap-empty' }, '尚无输出。运行语法或通过「分析」菜单执行一个过程。')
       }
@@ -7137,7 +7248,7 @@ function normalizeChoices(list) {
               remove)
             if (item.kind === 'table') {
               const caption = localizedTableCaption(item)?.trim()
-              const csv = () => tableToCsv(effectiveTableMatrix(item))
+              const csv = () => tableToCsv(tableMatrixOf(item))
               return h('div', { key: item.id, 'data-item-id': item.id, className: 'ap-item' },
                 head(item.plugin === true ? tr(item.title || caption || '表格') : (item.title || caption || '表格'), [
                   item.roc
@@ -7295,8 +7406,19 @@ function normalizeChoices(list) {
                 shut ? null : h('button', {
                   className: 'ap-chart-button',
                   title: '点击放大；双击编辑标题、配色与排序',
-                  onClick: () => setZoom({ src, title: item.title || item.alt || '图表' }),
-                  onDoubleClick: () => onEditChart({ runId: item.runId, title: item.title }),
+                  onClick: () => {
+                    window.clearTimeout(zoomTimerRef.current)
+                    zoomTimerRef.current = window.setTimeout(() => {
+                      zoomTimerRef.current = 0
+                      setZoom({ src, title: item.title || item.alt || '图表' })
+                    }, 250)
+                  },
+                  onDoubleClick: () => {
+                    window.clearTimeout(zoomTimerRef.current)
+                    zoomTimerRef.current = 0
+                    setZoom(null)
+                    onEditChart({ runId: item.runId, title: item.title })
+                  },
                 }, h('img', { src, alt: item.alt || item.title })))
             }
             return h('div', { key: item.id, 'data-item-id': item.id, className: 'ap-item' },
@@ -7618,6 +7740,10 @@ function normalizeChoices(list) {
       return dataset.sourcePath ? String(dataset.sourcePath) : tr('未命名数据集')
     }
 
+    function dataDirText(state) {
+      return typeof state?.dataDir === 'string' && state.dataDir ? state.dataDir : '~/.dsh/analytics'
+    }
+
     function FeedbackDialog({ state, onClose, notify }) {
       const locale = state?.locale === 'en' ? 'en' : state?.locale === 'zh' ? 'zh' : (LANG === 'en' ? 'en' : 'zh')
       const platform = (typeof navigator === 'undefined' ? '' : (navigator.platform || navigator.userAgentData?.platform)) || '?'
@@ -7627,7 +7753,7 @@ function normalizeChoices(list) {
         tr('引擎来源：{0}', state?.engine?.source ?? '?'),
         tr('系统平台：{0}', platform),
         tr('界面语言：{0}', locale),
-        tr('数据目录：{0}', '~/.dsh/analytics'),
+        tr('数据目录：{0}', dataDirText(state)),
       ].join('\n')
       const copy = () => copyText(diagnostics).then(
         () => notify(tr('已复制到剪贴板')),
@@ -7693,7 +7819,7 @@ function normalizeChoices(list) {
         h('div', { className: 'ap-about-line' }, tr('版本 {0}', state?.version ?? '?')),
         h('div', { className: 'ap-about-line' }, tr('引擎：{0}（GNU PSPP 2.1.3）', state?.engine?.version ?? tr('未知'))),
         h('div', { className: 'ap-about-line' }, tr('引擎来源：{0}', state?.engine?.source ?? '?')),
-        h('div', { className: 'ap-about-line' }, tr('数据目录：{0}', '~/.dsh/analytics')),
+        h('div', { className: 'ap-about-line' }, tr('数据目录：{0}', dataDirText(state))),
         h('div', { className: 'ap-about-note' }, tr('统计过程由内置 GNU PSPP 执行；界面与注文由插件提供。PSPP 是自由软件（GPLv3），与 IBM SPSS Statistics 没有关系。')),
         h('div', { className: 'ap-about-section' },
           h('div', { className: 'ap-about-head' }, tr('安装与更新')),
@@ -7775,9 +7901,20 @@ function normalizeChoices(list) {
         return () => { alive = false }
       }, [adopted])
       const sessionId = docId
+      const sessionRef = useRef(sessionId)
+      sessionRef.current = sessionId
+      const mountedRef = useRef(true)
+      useEffect(() => {
+        mountedRef.current = true
+        return () => { mountedRef.current = false }
+      }, [])
+      const sessionAlive = useCallback((requestedSession) => mountedRef.current && sessionRef.current === requestedSession, [])
       const tabPath = typeof tab?.path === 'string' ? tab.path : (typeof tab?.meta?.openPath === 'string' ? tab.meta.openPath : '')
       const [st, setSt] = useState(null)
       const [loadError, setLoadError] = useState(null)
+      const docStateRef = useRef({ docId: sessionId, hasDataset: false })
+      docStateRef.current.docId = sessionId
+      docStateRef.current.hasDataset = Boolean(st?.dataset)
       // Language travels with the state (the host reads it from settings.json),
       // so an open panel follows a switch in the panel's own settings page.
       const locale = st?.locale === 'en' ? 'en' : 'zh'
@@ -7894,7 +8031,46 @@ function normalizeChoices(list) {
       const [view, setView] = useState('data')
       const [menu, setMenu] = useState(null)
       const [subOpen, setSubOpen] = useState(null)
-      const [dialog, setDialog] = useState(null)
+      const [dialog, setDialogState] = useState(null)
+      const dialogRef = useRef(null)
+      const setDialog = useCallback((value) => {
+        const next = typeof value === 'function' ? value(dialogRef.current) : value
+        dialogRef.current = next
+        setDialogState(next)
+      }, [])
+      const pathDialogQueueRef = useRef([])
+      const pathDialogBusyRef = useRef(false)
+      const pathDialogTokenRef = useRef(0)
+      const advancePathQueue = useCallback(() => {
+        if (pathDialogBusyRef.current || dialogRef.current) return
+        const next = pathDialogQueueRef.current.shift()
+        if (!next) return
+        dialogRef.current = next
+        setDialogState(next)
+      }, [])
+      const showPathDialog = useCallback((entry) => {
+        if (pathDialogBusyRef.current || dialogRef.current || pathDialogQueueRef.current.length > 0) {
+          pathDialogQueueRef.current.push(entry)
+          return
+        }
+        setDialog(entry)
+      }, [setDialog])
+      const closePathDialog = useCallback(async (run) => {
+        const token = (pathDialogTokenRef.current += 1)
+        pathDialogBusyRef.current = true
+        setDialog(null)
+        try {
+          if (run) await run()
+        } finally {
+          if (pathDialogTokenRef.current === token) {
+            pathDialogBusyRef.current = false
+            advancePathQueue()
+          }
+        }
+      }, [setDialog, advancePathQueue])
+      useEffect(() => {
+        if (dialog == null) advancePathQueue()
+      }, [dialog, advancePathQueue])
       const [toast, setToast] = useState(null)
       // 弹层与子菜单的位置都是量出来的：侧栏只有 380–520px，而弹层 220px、子菜单
       // 还要再占 200px。menuOffset 是顶层弹层为回到面板内要挪的距离，subSide 是子
@@ -8070,7 +8246,21 @@ function normalizeChoices(list) {
         window.addEventListener('keydown', onKey, true)
         return () => window.removeEventListener('keydown', onKey, true)
       }, [menu])
-      const [busy, setBusy] = useState(false)
+      const [busy, setBusyState] = useState(false)
+      const busyRef = useRef(false)
+      const busyOwnerRef = useRef(null)
+      const setBusy = useCallback((value, owner = sessionRef.current) => {
+        if (value === true) {
+          busyOwnerRef.current = owner
+          busyRef.current = true
+          setBusyState(true)
+          return
+        }
+        if (owner !== null && owner !== undefined && busyOwnerRef.current !== owner) return
+        busyOwnerRef.current = null
+        busyRef.current = false
+        setBusyState(false)
+      }, [])
       // Set when the host refused a write: the dialog at the bottom of this
       // component turns it into a question instead of a lost edit.
       const [conflict, setConflict] = useState(null)
@@ -8099,6 +8289,10 @@ function normalizeChoices(list) {
       }, [])
       const [rows, setRows] = useState([])
       const [rowOffset, setRowOffset] = useState(0)
+      const rowsRef = useRef(rows)
+      rowsRef.current = rows
+      const rowOffsetRef = useRef(rowOffset)
+      rowOffsetRef.current = rowOffset
       const [total, setTotal] = useState(0)
       const [selected, setSelected] = useState(null)
       const [pageVersion, setPageVersion] = useState(0)
@@ -8233,15 +8427,17 @@ function normalizeChoices(list) {
       // Three outcomes and no fourth: a newer release, this is the newest, or the
       // check itself failed. Silence after a click reads as "nothing happened".
       const checkForUpdate = async () => {
+        const requestedSession = sessionId
         notify(tr('正在检查更新…'))
         try {
           const answer = await api('api/update')
+          if (!sessionAlive(requestedSession)) return
           const current = answer.current ?? st?.version ?? '?'
           if (answer.error) notify(tr('检查更新失败：{0}', answer.error))
           else if (answer.newer) notify(tr('有新版本 {0}（当前 {1}）：{2}', answer.latest, current, answer.url))
           else notify(tr('已是最新版本（{0}）', current))
         } catch (error) {
-          notify(tr('检查更新失败：{0}', error.message))
+          if (sessionAlive(requestedSession)) notify(tr('检查更新失败：{0}', error.message))
         }
       }
 
@@ -8251,16 +8447,17 @@ function normalizeChoices(list) {
       // The settings dialog's footer owns 保存: a form tall enough to need
       // scrolling would otherwise hide its own buttons below the fold.
       const settingsSave = useRef(null)
-      const lastWrite = useRef({ revision: null, writer: null })
+      const lastWrite = useRef({ session: null, revision: null, writer: null })
       useEffect(() => {
         if (!st) return
+        const requestedSession = sessionId
         const revision = Number(st.revision ?? 0)
         const writer = typeof st.lastWriter === 'string' ? st.lastWriter : null
         const seen = lastWrite.current
-        // The first state is the baseline: opening the panel is not a change
-        // somebody else just made.
-        if (seen.revision === null) {
-          lastWrite.current = { revision, writer }
+        // The first state of a document is its baseline: opening the panel or
+        // a new document is not a change somebody else just made.
+        if (seen.session !== requestedSession || seen.revision === null || seen.revision === undefined) {
+          lastWrite.current = { session: requestedSession, revision, writer }
           return
         }
         const notice = foreignWriteNotice(seen, st, scopeRef.current.writer)
@@ -8271,10 +8468,10 @@ function normalizeChoices(list) {
           // on top of a grid that still shows the numbers the other window just
           // replaced.
           loadRows(0, Math.max(500, rowOffset + rows.length))
-            .then((page) => { replacePage(page, 0) })
+            .then((page) => { if (sessionAlive(requestedSession)) replacePage(page, 0) })
             .catch(() => { /* the next interaction will read them anyway */ })
         }
-        lastWrite.current = { revision, writer }
+        lastWrite.current = { session: requestedSession, revision, writer }
       }, [st])
 
       // A 409 from the host means this window tried to write on top of data it
@@ -8291,19 +8488,23 @@ function normalizeChoices(list) {
       }
 
       const reloadRows = async () => {
+        const requestedSession = sessionId
         const page = await loadRows(0, Math.max(500, rowOffset + rows.length))
+        if (!sessionAlive(requestedSession)) return
         replacePage(page, 0)
       }
 
       const resolveConflict = async (choice) => {
+        const requestedSession = sessionId
         const error = conflict
         setConflict(null)
         if (!error) return
         if (choice === 'cancel') return
-        setBusy(true)
+        setBusy(true, requestedSession)
         try {
           if (choice === 'override') {
             const value = await error.retry()
+            if (!sessionAlive(requestedSession)) return
             setSt(stateOf(value))
             notify('这次修改已经强制写入')
           } else {
@@ -8312,16 +8513,19 @@ function normalizeChoices(list) {
           }
           await reloadRows()
         } catch (next) {
+          if (!sessionAlive(requestedSession)) return
           if (next?.conflict) { setConflict(next); return }
           notify(next.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }
 
       const refresh = useCallback(async () => {
-        const value = await api(stateUrl(sessionId))
+        const requestedSession = sessionId
+        const value = await api(stateUrl(requestedSession))
         const state = stateOf(value)
+        if (!sessionAlive(requestedSession)) return null
         setSt(state)
         return state
       }, [sessionId, stateUrl])
@@ -8332,30 +8536,35 @@ function normalizeChoices(list) {
       }, [sessionId])
 
       const reloadFirstPage = useCallback(async ({ guard } = {}) => {
+        const requestedSession = sessionId
         const page = await loadRows(0, 500)
+        if (!sessionAlive(requestedSession)) return
         if (guard && !guard()) return
         replacePage(page, 0)
-      }, [loadRows, replacePage])
+      }, [sessionId, loadRows, replacePage])
 
       /**
        * 打开内置示例数据。`replace` 为真时才允许换掉已经打开的数据集 ——
        * 宿主半的 `openSample()` 同样默认拒绝，这里只是先问再传。
        */
       const openSampleData = useCallback(async (replace) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/sample', { sessionId, replace: replace === true })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           await reloadFirstPage({ clearSelection: true })
+          if (!sessionAlive(requestedSession)) return
           setView('output')
           const result = value?.result ?? {}
           notify(tr('已打开示例数据：{0} 例、{1} 个变量，跑了 {2} 张表', String(result.cases ?? ''), String(result.variables ?? ''), String(result.tables ?? '')))
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
-      }, [sessionId, reloadFirstPage, setSt, setView, notify])
+      }, [sessionId, reloadFirstPage, setSt, setView, notify, sessionAlive])
 
       // Right-click target of the data sheet. The menu is plain DOM because it
       // has to land at the pointer, outside the table's own layout.
@@ -8371,29 +8580,33 @@ function normalizeChoices(list) {
       // Everything the right-click menu can do goes through the same routes the
       // menu bar uses, so undo labels and dirty flags stay consistent.
       const cellMenuAction = async (action) => {
+        const requestedSession = sessionId
         const target = cellMenu
         setCellMenu(null)
         if (!target) return
+        const sameSession = () => sessionAlive(requestedSession)
         // cellMenu.row is already the global case index: onCellMenu adds rowOffset.
         const { row, variable } = target
         const run3 = async (label, work) => {
-          setBusy(true)
+          setBusy(true, requestedSession)
           try {
             await work()
-            if (label) notify(label)
+            if (sameSession() && label) notify(label)
           } catch (error) {
-            writeFailed(error)
+            if (sameSession()) writeFailed(error)
           } finally {
-            setBusy(false)
+            setBusy(false, requestedSession)
           }
         }
         if (action === 'insertCase') return run3(tr('已在第 {0} 行插入个案', row + 1), async () => {
           const value = await api('api/case', { sessionId, action: 'insert', row })
+          if (!sameSession()) return
           setSt(stateOf(value))
           await reloadFirstPage()
         })
         if (action === 'deleteCase') return run3(tr('已删除第 {0} 行', row + 1), async () => {
           const value = await api('api/case', { sessionId, action: 'delete', row })
+          if (!sameSession()) return
           setSt(stateOf(value))
           await reloadFirstPage()
         })
@@ -8406,6 +8619,7 @@ function normalizeChoices(list) {
           if (!variable) { notify('这个格子还没有变量，无法清空'); return }
           return run3('已清空', async () => {
             const value = await api('api/cell', { sessionId, row, variable, value: '' })
+            if (!sameSession()) return
             setSt(stateOf(value))
             await reloadFirstPage()
           })
@@ -8414,6 +8628,7 @@ function normalizeChoices(list) {
           if (!variable || target.numeric !== true) { notify('只有数值变量可以设为系统缺失值'); return }
           return run3('已设为系统缺失值', async () => {
             const value = await api('api/cell', { sessionId, row, variable, value: 'SYSMIS' })
+            if (!sameSession()) return
             setSt(stateOf(value))
             await reloadFirstPage()
           })
@@ -8422,6 +8637,7 @@ function normalizeChoices(list) {
           if (!variable) { notify('这个格子还没有变量，无法排序'); return }
           return run3(action === 'sortAsc' ? tr('已按 {0} 升序排序', variable) : tr('已按 {0} 降序排序', variable), async () => {
             const value = await api('api/sort', { sessionId, keys: [{ name: variable, order: action === 'sortAsc' ? 'a' : 'd' }] })
+            if (!sameSession()) return
             setSt(stateOf(value))
             await reloadFirstPage()
           })
@@ -8433,9 +8649,8 @@ function normalizeChoices(list) {
       // panel has to notice state it did not produce. Poll while visible and
       // idle; the payload is small and only changes on real work.
       const stateRef = useRef(null)
-      const busyRef = useRef(false)
+      const skipCaseReloadRef = useRef(false)
       useEffect(() => { stateRef.current = st }, [st])
-      useEffect(() => { busyRef.current = busy }, [busy])
       const viewRef = useRef(view)
       useEffect(() => { viewRef.current = view }, [view])
       useEffect(() => {
@@ -8508,41 +8723,61 @@ function normalizeChoices(list) {
       useEffect(() => {
         if (!st?.dataset) { clearRows(); return }
         setTotal(st.dataset.caseCount)
+        if (skipCaseReloadRef.current) { skipCaseReloadRef.current = false; return }
         reloadFirstPage().catch((error) => notify(error.message))
       }, [st?.dataset?.sourcePath, st?.dataset?.caseCount, reloadFirstPage, clearRows])
 
       // Two fast scrolls used to append the same page twice.
-      const loadMoreBusy = useRef(false)
+      const loadMoreLock = useRef(null)
       const loadMore = useCallback(async () => {
-        if (loadMoreBusy.current || rowOffset + rows.length >= total) return
-        loadMoreBusy.current = true
+        const held = loadMoreLock.current
+        if ((held && held.session === sessionId) || rowOffset + rows.length >= total) return
+        const requestedSession = sessionId
+        const requestedOffset = rowOffset
+        const start = rowOffset + rows.length
+        const lock = { session: requestedSession, token: {} }
+        loadMoreLock.current = lock
         try {
-          const page = await loadRows(rowOffset + rows.length, 500)
-          setRows((current) => (rowOffset + current.length >= page.total ? current : [...current, ...page.rows]))
+          const page = await loadRows(start, 500)
+          if (!sessionAlive(requestedSession)) return
+          setRows((current) => {
+            if (rowOffsetRef.current !== requestedOffset || current.length !== start - requestedOffset) return current
+            if (requestedOffset + current.length >= page.total) return current
+            return [...current, ...page.rows]
+          })
+        } catch (error) {
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          loadMoreBusy.current = false
+          if (loadMoreLock.current === lock) loadMoreLock.current = null
         }
-      }, [rows.length, rowOffset, total, loadRows])
+      }, [rows.length, rowOffset, total, loadRows, notify, sessionId, sessionAlive])
 
       // Jumping to a record loads that page and selects it, so the grid can
       // scroll straight to it (virtual windows are otherwise 500 rows long).
       const gotoCase = useCallback(async (number, column = 0) => {
-        const target = Math.max(1, Math.min(total || 1, Math.floor(Number(number) || 1)))
-        const offset = target - 1
-        const from = Math.max(0, offset - 200)
-        const page = await loadRows(from, 500)
-        replacePage(page, from, { keepSelection: true })
-        const localOffset = Math.max(0, Math.min(page.rows.length - 1, offset - from))
-        selectProgrammatic({ row: localOffset, column })
-        setView('data')
-      }, [total, loadRows, replacePage, selectProgrammatic])
+        const requestedSession = sessionId
+        try {
+          const target = Math.max(1, Math.min(total || 1, Math.floor(Number(number) || 1)))
+          const offset = target - 1
+          const from = Math.max(0, offset - 200)
+          const page = await loadRows(from, 500)
+          if (!sessionAlive(requestedSession)) return
+          replacePage(page, from, { keepSelection: true })
+          const localOffset = Math.max(0, Math.min(page.rows.length - 1, offset - from))
+          selectProgrammatic({ row: localOffset, column })
+          setView('data')
+        } catch (error) {
+          notify(error.message)
+        }
+      }, [sessionId, total, loadRows, replacePage, selectProgrammatic, notify])
 
       const run = useCallback(async (text, persist, title, pairwise, regression, roc, exact, exactChi, contrasts) => {
+        const requestedSession = sessionId
         if (busyRef.current) return
-        busyRef.current = true
-        setBusy(true)
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/run', { sessionId, syntax: text, persist, pairwise, regression, roc, exact: exact === true, exactChi: exactChi === true, contrasts: contrasts ?? null })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           rememberRun(value.result?.runId ?? null, text, title, persist)
           const items = value.result.items ?? []
@@ -8552,6 +8787,7 @@ function normalizeChoices(list) {
           else if (persist) {
             setView('data')
             await reloadFirstPage({ clearSelection: true })
+            if (!sessionAlive(requestedSession)) return
           }
           const errors = (value.result.diagnostics ?? []).filter((entry) => entry.severity === 'error')
           const first = errors[0]
@@ -8563,10 +8799,9 @@ function normalizeChoices(list) {
             : tr('{0}完成：{1} 个表、{2} 个图', tr(title ?? '运行'), items.filter((item) => item.kind === 'table').length, items.filter((item) => item.kind === 'image').length))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          busyRef.current = false
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, reloadFirstPage, rememberRun])
 
@@ -8574,72 +8809,84 @@ function normalizeChoices(list) {
       // program, so it cannot go through run(): the reply carries counts, not
       // tables, and the grid has to be reloaded from case 1.
       const runRestructure = useCallback(async (payload, title) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/restructure', { sessionId, ...payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           const result = value.result ?? {}
           await reloadFirstPage({ clearSelection: true })
+          if (!sessionAlive(requestedSession)) return
           setView('data')
           const extra = result.duplicates ? tr('，重复的「标识+索引」保留了第一个，共 {0} 处', result.duplicates) : ''
           notify(tr('{0}完成：{1} 个个案、{2} 个变量{3}{4}', tr(title ?? '重构'), result.cases ?? 0, result.variables ?? 0, result.created ? tr('（新增 {0} 列）', result.created) : '', extra))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, reloadFirstPage])
 
       // MVA 与 RMV 都由宿主从当前数据集算，不经过语法；两者共用一条路由，
       // 用 mode 区分。替换是改数据的操作，完成后必须把数据视图重画一次。
       const runDuplicates = useCallback(async (payload, title) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/duplicates', { sessionId, ...payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           const result = value.result ?? {}
           if ((result.created ?? []).length > 0) {
             const page = await loadRows(0, Math.max(500, rowOffset + rows.length))
+            if (!sessionAlive(requestedSession)) return
             replacePage(page, 0)
           }
           notify(tr('{0}：{1} 组重复、共 {2} 个个案{3}', tr(title ?? '标识重复个案'), result.groups ?? 0, result.duplicates ?? 0, (result.created ?? []).length ? tr('；已新增 {0}', result.created.join('、')) : ''))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, loadRows, rowOffset, rows.length, replacePage])
 
       const runOutliers = useCallback(async (payload, title) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/outliers', { sessionId, ...payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           const result = value.result ?? {}
           if ((result.created ?? []).length > 0) {
             const page = await loadRows(0, Math.max(500, rowOffset + rows.length))
+            if (!sessionAlive(requestedSession)) return
             replacePage(page, 0)
           }
           const band = `${result.lowPercent ?? 5}%–${result.highPercent ?? 95}%`
           notify(tr('{0}：按 {1} 界值查出 {2} 处越界、落在 {3} 个个案上{4}', tr(title ?? '标识异常个案'), band, result.hits ?? 0, result.flagged ?? 0, (result.created ?? []).length ? tr('；已新增 {0}', result.created.join('、')) : ''))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, loadRows, rowOffset, rows.length, replacePage])
 
       const runMissing = useCallback(async (payload, title) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/missing', { sessionId, ...payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           const result = value.result ?? {}
           if (payload.mode === 'replace') {
             await reloadFirstPage({ clearSelection: true })
+            if (!sessionAlive(requestedSession)) return
             setView('data')
             const names = (result.variables ?? []).join('、')
             notify(result.filled > 0
@@ -8650,9 +8897,9 @@ function normalizeChoices(list) {
           }
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, reloadFirstPage])
 
@@ -8660,8 +8907,15 @@ function normalizeChoices(list) {
       // so the same clipboard is read as a list of names and the variable view
       // jumps to the first one that exists.
       const pasteVariablesFromClipboard = useCallback(async () => {
+        const requestedSession = sessionId
         let text = ''
-        try { text = (await navigator.clipboard?.readText?.()) ?? '' } catch { notify('浏览器没给读剪贴板的权限：先点一下面板再试'); return }
+        try {
+          text = (await navigator.clipboard?.readText?.()) ?? ''
+        } catch {
+          if (sessionAlive(requestedSession)) notify('浏览器没给读剪贴板的权限：先点一下面板再试')
+          return
+        }
+        if (!sessionAlive(requestedSession)) return
         const names = [...new Set(String(text).split(/[\s,，;；、]+/).map((entry) => entry.trim()).filter(Boolean))]
         if (names.length === 0) { notify('剪贴板里没有内容'); return }
         const known = (st?.dataset?.variables ?? []).map((variable) => variable.name)
@@ -8670,18 +8924,21 @@ function normalizeChoices(list) {
         setView('variables')
         setVariableJump({ name: found[0], seq: Date.now() })
         notify(tr('剪贴板里有 {0} 个变量：{1}{2}{3}', found.length, found.slice(0, 6).join('、'), found.length > 6 ? '…' : '', found.length < names.length ? tr('；另有 {0} 个名字没有匹配到变量', names.length - found.length) : ''))
-      }, [st])
+      }, [st, sessionId, sessionAlive])
 
       // Everything a multiple response set can do: refresh its frequency table,
       // tabulate it against a grouping variable, or drop it.
       const mrAction = useCallback(async (action, name, extra = {}) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/mrset', { sessionId, ...extra, action, name })
+          if (!sessionAlive(requestedSession)) return
           if (value.state) setSt(stateOf(value))
           if (action === 'frequency' || action === 'crosstab') {
             // The new table is appended to the output, so pull the items again.
             await refresh()
+            if (!sessionAlive(requestedSession)) return
             setView('output')
           }
           if (action === 'remove') {
@@ -8689,104 +8946,118 @@ function normalizeChoices(list) {
             notify(tr('已删除多选题 {0}', name))
           }
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, refresh])
 
       const runPublication = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/publication', { sessionId, ...payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const notes = value.result?.notes ?? []
           notify(tr('已生成：{0}{1}', value.result?.item?.title ?? tr('表格'), notes.length ? tr('（{0} 条提示）', notes.length) : ''))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runCluster = useCallback(async (options, draw) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/cluster', { sessionId, options })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           if (draw === 'dendrogram') {
             const drawn = await api('api/chart', { sessionId, kind: 'dendrogram', options })
+            if (!sessionAlive(requestedSession)) return
             setSt(stateOf(drawn))
           }
           const model = value.result?.model ?? {}
           notify(tr('系统聚类：{0} 个个案分成 {1} 组', model.n ?? 0, model.k ?? 0))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runTimeseries = useCallback(async (options, draw) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/timeseries', { sessionId, options })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           if (draw === 'timeseries') {
             const drawn = await api('api/chart', { sessionId, kind: 'timeseries', options })
+            if (!sessionAlive(requestedSession)) return
             setSt(stateOf(drawn))
           }
           const model = value.result?.model ?? {}
           notify(tr('时间序列：{0} 个点参与拟合，平均绝对误差 {1}', model.count ?? 0, model.mae === null || model.mae === undefined ? '—' : Number(model.mae).toFixed(3)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runDiscriminant = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/discriminant', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
           notify(tr('判别分析：{0} 组，正确率 {1}%', model.groups?.length ?? 0, ((model.accuracy ?? 0) * 100).toFixed(1)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runCox = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/cox', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const notes = value.result?.notes ?? []
           notify(tr('已生成：{0}{1}', value.result?.item?.title ?? tr('表格'), notes.length ? tr('（{0} 条提示）', notes.length) : ''))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runCompeting = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/competing', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const result = value.result ?? {}
@@ -8794,16 +9065,18 @@ function normalizeChoices(list) {
             (result.logRank ?? []).length ? tr('，已做组间检验') : ''))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runSurvivalMeans = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/survivalMeans', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const result = value.result ?? {}
@@ -8811,16 +9084,18 @@ function normalizeChoices(list) {
             (result.model?.logRank ?? null) ? tr('，附 log-rank 检验') : ''))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runLifeTable = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/lifetable', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const result = value.result ?? {}
@@ -8828,96 +9103,108 @@ function normalizeChoices(list) {
             (result.groups ?? []).length ? tr('，按 {0} 分组', result.groups.length) : ''))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runMultinomial = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/multinomial', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
           notify(tr('多项 Logistic：{0} 例，参照「{1}」，正确率 {2}%', model.cases ?? 0, model.reference ?? '—', ((model.accuracy ?? 0) * 100).toFixed(1)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runOrdinal = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/ordinal', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
           notify(tr('有序 Logistic：{0} 例，{1} 个类别，正确率 {2}%', model.cases ?? 0, model.categories?.length ?? 0, ((model.accuracy ?? 0) * 100).toFixed(1)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runTwoStage = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/twostage', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
           notify(tr('二阶段最小二乘：{0} 例，R² {1}', model.cases ?? 0, Number(model.rSquare ?? 0).toFixed(3)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, notify, setSt, setView, setDialog])
 
       const runWls = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/wls', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
           notify(tr('权重估计：{0} 例，R² {1}', model.cases ?? 0, Number(model.rSquare ?? 0).toFixed(3)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, notify, setSt, setView, setDialog])
 
       const runCorrespondence = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/correspondence', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
           notify(tr('对应分析：{0} × {1}，卡方 {2}，惯量 {3}', model.rows?.length ?? 0, model.columns?.length ?? 0, Number(model.chiSquare ?? 0).toFixed(2), Number(model.inertia ?? 0).toFixed(4)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, notify, setSt, setView, setDialog])
 
       const runMca = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/mca', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
@@ -8925,16 +9212,18 @@ function normalizeChoices(list) {
             (100 * (((model.explained ?? [])[0] ?? 0) + ((model.explained ?? [])[1] ?? 0))).toFixed(1)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, notify, setSt, setView, setDialog])
 
       const runLoglinear = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/loglinear', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const fit = value.result?.model?.fit ?? {}
@@ -8942,16 +9231,18 @@ function normalizeChoices(list) {
             fit.df > 0 ? (fit.p < 0.001 ? '< 0.001' : Number(fit.p ?? 0).toFixed(4)) : '—'))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, notify, setSt, setView, setDialog])
 
       const runMds = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/mds', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
@@ -8959,16 +9250,18 @@ function normalizeChoices(list) {
             Number(model.stress ?? 0).toFixed(4)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, notify, setSt, setView, setDialog])
 
       const runCurve = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/curve', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
@@ -8977,103 +9270,116 @@ function normalizeChoices(list) {
             (model.parameters ?? []).length, best?.label ?? model.best ?? '—', Number(best?.rSquare ?? 0).toFixed(4)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, notify, setSt, setView, setDialog])
 
       const runDistribution = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/distribution', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const result = value.result?.result ?? {}
           notify(tr('分布计算器：{0}，累积概率 {1}', result.label ?? '', Number(result.cdf ?? 0).toFixed(4)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, notify, setSt, setView, setDialog])
 
       const runPoisson = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/poisson', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const model = value.result?.model ?? {}
           notify(tr('泊松回归：{0} 例，离散参数 {1}', model.cases ?? 0, (model.dispersion ?? 0).toFixed(2)))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runPairwise = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/pairwise', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const count = (value.result?.matrix?.length ?? 1) - 1
           notify(tr('两两比较：{0} 对{1}', count, value.result?.notes?.length ? tr('（{0} 条提示）', value.result.notes.length) : ''))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const runPartial = useCallback(async (payload) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/partial', { sessionId, options: payload })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           const count = (value.result?.matrix?.length ?? 1) - 1
           notify(tr('偏相关：{0} 对变量{1}', count, value.result?.notes?.length ? tr('（{0} 条提示）', value.result.notes.length) : ''))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
       const doFlip = useCallback(async (force) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/flip', { sessionId, force: force === true })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           await reloadFirstPage({ clearSelection: true })
+          if (!sessionAlive(requestedSession)) return
           notify('已转置')
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId, reloadFirstPage])
 
       const runChart = useCallback(async (chart) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        setBusy(true, requestedSession)
         try {
           rememberChartTarget(chart.tableId ?? '')
           const value = await api('api/chart', { sessionId, kind: chart.kind, options: chart })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           setView('output')
           notify(tr('已生成图表：{0}', value.result?.chart?.title ?? tr('图表')))
           setDialog(null)
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
       }, [sessionId])
 
@@ -9081,6 +9387,7 @@ function normalizeChoices(list) {
       // same four pictures over and over, and the dialog asks for the variable
       // they already selected.
       const quickChart = useCallback(async (kind) => {
+        const requestedSession = sessionId
         const list = st?.dataset?.variables ?? []
         if (!list.length) { notify('先打开一个数据集'); return }
         const picked = selected && rows[selected.row]
@@ -9104,19 +9411,26 @@ function normalizeChoices(list) {
         await runChart(chart)
       }, [selected, rows, st, runChart])
 
+      const historyBusyRef = useRef(null)
       const applyHistory = useCallback(async (action) => {
-        setBusy(true)
+        const requestedSession = sessionId
+        if (historyBusyRef.current === requestedSession || busyRef.current) return
+        historyBusyRef.current = requestedSession
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/history', { sessionId, action })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           await reloadFirstPage({ clearSelection: true })
+          if (!sessionAlive(requestedSession)) return
           const verb = action === 'redo' ? tr('已重做') : tr('已撤销')
           const what = value.result?.label ?? ''
           notify(what === '' ? verb : tr('{0}：{1}', verb, what))
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          if (historyBusyRef.current === requestedSession) historyBusyRef.current = null
+          setBusy(false, requestedSession)
         }
       }, [sessionId, reloadFirstPage])
 
@@ -9231,6 +9545,14 @@ function normalizeChoices(list) {
       }, [docId, baseSessionId, ctx, setSyntax, notify])
 
       const openPath = useCallback(async (path, options = {}) => {
+        const batch = options.batch === true
+        const requestedSession = batch ? sessionRef.current : sessionId
+        const alive = () => (batch ? mountedRef.current : sessionAlive(requestedSession))
+        const quiet = options.quiet === true
+        const fail = (message) => {
+          if (alive() && !quiet) notify(message)
+          return { status: 'failed', error: message }
+        }
         // options.seed   - path the sidebar may show (omit for a dropped copy)
         // options.title  - name to put in the document list
         // options.import - encoding/delimiter/header for .csv/.txt/.tsv
@@ -9238,107 +9560,150 @@ function normalizeChoices(list) {
         const title = options.title ?? basenameOf(path)
         if (!options.import && /\.(csv|txt|tsv)$/i.test(path)) {
           // Ask before importing: the file cannot say its own encoding.
-          setDialog({ kind: 'import', path, seed, title, hasHeader: !/\.txt$/i.test(path) })
-          return
+          showPathDialog({ kind: 'import', path, seed, title, hasHeader: !/\.txt$/i.test(path) })
+          return { status: 'dialog' }
         }
         if (!options.import && /\.(xlsx|ods)$/i.test(path)) {
           try {
             const listed = await api('api/sheets', { path })
+            if (!alive()) return { status: 'aborted' }
             const sheets = listed.result?.sheets ?? []
             if (sheets.length > 1) {
-              setDialog({ kind: 'sheet', path, seed, title, sheets, hasHeader: true })
-              return
+              showPathDialog({ kind: 'sheet', path, seed, title, sheets, hasHeader: true })
+              return { status: 'dialog' }
             }
             options = { ...options, import: { sheet: sheets[0] ?? 0, hasHeader: true } }
           } catch (error) {
-            notify(error.message)
-            return
+            return fail(error.message)
           }
         }
         if (/\.sps$/i.test(path)) {
           // A syntax file is not a dataset: it must not mint a document (that
           // empty document is what made the *next* file look like this one).
-          setBusy(true)
+          setBusy(true, requestedSession)
           try {
             const value = await api('api/open', { sessionId, path })
+            if (!alive()) return { status: 'aborted' }
             const kind = applyOpenResult(value)
             setBrowser(null)
-            notify(kind === 'syntax' ? tr('已载入语法：{0}', displayPath(path)) : tr('已打开 {0}', displayPath(path)))
+            if (!quiet) notify(kind === 'syntax' ? tr('已载入语法：{0}', displayPath(path)) : tr('已打开 {0}', displayPath(path)))
+            return { status: kind === 'syntax' ? 'syntax' : 'opened' }
           } catch (error) {
-            notify(error.message)
+            return fail(error.message)
           } finally {
-            setBusy(false)
+            setBusy(false, requestedSession)
           }
-          return
         }
-        if (st?.dataset && openInNewTab(seed, title, path, options.import)) {
+        if (docStateRef.current.hasDataset && openInNewTab(seed, title, path, options.import)) {
           setBrowser(null)
-          return
+          return { status: 'opened' }
         }
-        if (st?.dataset) {
+        if (docStateRef.current.hasDataset) {
           // A panel that cannot open tabs (the right sidebar) starts a new
           // document inside itself instead of throwing the current one away.
           const nextId = `${baseSessionId}~${(DOC_SEQ += 1)}`
           setDocs((list) => [...list, { id: nextId, title }])
-          setBusy(true)
+          setBusy(true, requestedSession)
           try {
             const value = await api('api/open', { sessionId: nextId, path, options: options.import })
+            if (!alive()) {
+              setDocs((list) => list.filter((doc) => doc.id !== nextId))
+              return { status: 'aborted' }
+            }
+            docStateRef.current = { docId: nextId, hasDataset: Boolean(value?.state?.dataset ?? value?.dataset) }
             setDocId(nextId)
             applyOpenResult(value)
             setBrowser(null)
-            notify(tr('已打开 {0}', displayPath(path)))
+            if (!quiet) notify(tr('已打开 {0}', displayPath(path)))
+            return { status: 'opened' }
           } catch (error) {
             setDocs((list) => list.filter((doc) => doc.id !== nextId))
-            notify(error.message)
+            return fail(error.message)
           } finally {
-            setBusy(false)
+            setBusy(false, requestedSession)
           }
-          return
         }
-        setBusy(true)
+        setBusy(true, requestedSession)
         try {
           const value = await api('api/open', { sessionId, path, options: options.import })
+          if (!alive()) return { status: 'aborted' }
+          docStateRef.current = { docId: sessionId, hasDataset: Boolean(value?.state?.dataset ?? value?.dataset) }
           applyOpenResult(value)
           setBrowser(null)
-          notify(tr('已打开 {0}', displayPath(path)))
+          if (!quiet) notify(tr('已打开 {0}', displayPath(path)))
+          return { status: 'opened' }
         } catch (error) {
-          notify(error.message)
+          return fail(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
-      }, [sessionId, st?.dataset, openInNewTab])
+      }, [sessionId, baseSessionId, showPathDialog, openInNewTab, applyOpenResult, sessionAlive, notify])
 
       // A browser drop hands us the bytes, not a path, so the file is stored in
       // the workspace first and then opened through the normal route.
       const uploadFiles = useCallback(async (fileList) => {
         const files = Array.from(fileList ?? [])
         if (files.length === 0) return
-        setBusy(true)
+        const requestedSession = sessionId
+        const alive = () => mountedRef.current
+        setBusy(true, requestedSession)
+        const opened = []
+        const failed = []
         try {
           for (const file of files) {
-            const bytes = new Uint8Array(await file.arrayBuffer())
-            let binary = ''
-            for (let at = 0; at < bytes.length; at += 0x8000) {
-              binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 0x8000))
+            if (!alive()) return
+            try {
+              const bytes = new Uint8Array(await file.arrayBuffer())
+              if (!alive()) return
+              let binary = ''
+              for (let at = 0; at < bytes.length; at += 0x8000) {
+                binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 0x8000))
+              }
+              const value = await api('api/upload', { sessionId, name: file.name, data: btoa(binary) })
+              if (!alive()) return
+              const uploaded = value?.result ?? {}
+              const uploadedPath = typeof uploaded.path === 'string' ? uploaded.path : ''
+              if (!uploadedPath) throw new Error(tr('上传没有返回文件路径'))
+              const uploadedName = typeof uploaded.name === 'string' && uploaded.name ? uploaded.name : file.name
+              const result = await openPath(uploadedPath, { seed: '', title: uploadedName, quiet: true, batch: true })
+              if (!alive()) return
+              if (result?.status === 'failed') failed.push({ name: file.name, reason: result.error ?? tr('未知错误'), uploaded: true })
+              else opened.push(file.name)
+            } catch (error) {
+              if (alive()) failed.push({ name: file.name, reason: error?.message ?? String(error) })
             }
-            const value = await api('api/upload', { sessionId, name: file.name, data: btoa(binary) })
-            await openPath(value.result.path, { seed: '', title: value.result.name ?? file.name })
-            // The browser never reveals where a dropped file came from, so say
-            // it plainly instead of showing the copy's path as if it were real.
-            notify(tr('已拖入 {0}：原路径未知（浏览器不给路径），要写回原文件请用「文件 → 打开数据…」', file.name))
           }
-        } catch (error) {
-          notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
+          if (alive()) {
+            const parts = []
+            if (opened.length > 0) {
+              // The browser never reveals where a dropped file came from, so
+              // say it plainly instead of showing the copy's path as if real.
+              parts.push(tr('已拖入 {0}：原路径未知（浏览器不给路径），要写回原文件请用「文件 → 打开数据…」', opened.join('、')))
+            }
+            const uploadFailed = failed.filter((entry) => entry.uploaded !== true)
+            const openFailed = failed.filter((entry) => entry.uploaded === true)
+            if (uploadFailed.length > 0) {
+              const text = uploadFailed.length === 1 && opened.length === 0 && openFailed.length === 0
+                ? uploadFailed[0].reason
+                : uploadFailed.map((entry) => `${entry.name}（${entry.reason}）`).join('；')
+              parts.push(tr('上传失败：{0}', text))
+            }
+            if (openFailed.length > 0) {
+              parts.push(tr('已上传但未能打开：{0}', openFailed.map((entry) => `${entry.name}（${entry.reason}）`).join('；')))
+            }
+            if (parts.length > 0) notify(parts.join('；'))
+          }
         }
-      }, [sessionId, openPath, notify])
+      }, [sessionId, openPath, notify, sessionAlive])
 
       // The tab was minted with a path (a second file, or a restored layout):
       // open it once, into this tab's own workspace.
       const openedFromTab = useRef(false)
       useEffect(() => {
         if (openedFromTab.current || !tabPath) return
+        const requestedSession = sessionId
         // The Files panel hands us a tab the page never created, so there is no
         // handshake to wait for: its workspace is keyed by the file path, which
         // makes reopening it on mount the correct behaviour.
@@ -9354,14 +9719,16 @@ function normalizeChoices(list) {
             // re-opening the seed path would silently replace the data the user
             // had. Only a genuinely empty workspace opens the file again.
             const current = await api(stateUrl(sessionId))
+            if (!sessionAlive(requestedSession)) return
             if (current?.state?.dataset) {
               setSt(current.state)
               return
             }
             const opened = await api('api/open', { sessionId, path: tabPath, options: tab?.meta?.import })
+            if (!sessionAlive(requestedSession)) return
             applyOpenResult(opened)
           } catch (error) {
-            notify(error.message)
+            if (sessionAlive(requestedSession)) notify(error.message)
           }
         })()
       }, [tabPath, sessionId])
@@ -9395,6 +9762,12 @@ function normalizeChoices(list) {
         if (lastSessionRef.current === sessionId) return
         lastSessionRef.current = sessionId
         scopeRef.current.knownRevision = null
+        busyOwnerRef.current = null
+        busyRef.current = false
+        historyBusyRef.current = null
+        loadMoreLock.current = null
+        lastWrite.current = { session: null, revision: null, writer: null }
+        setBusyState(false)
         clearRows()
       }, [sessionId, clearRows])
 
@@ -9423,14 +9796,16 @@ function normalizeChoices(list) {
       // the panel has no way back to it, so ask first.
       const [pendingClose, setPendingClose] = useState(null)
       const closeSession = useCallback(async () => {
+        const requestedSession = sessionId
         try {
           const value = await api('api/close', { sessionId })
+          if (!sessionAlive(requestedSession)) return
           setSt(stateOf(value))
           clearRows()
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         }
-      }, [sessionId, notify, clearRows])
+      }, [sessionId, notify, clearRows, sessionAlive])
       const closeDoc = useCallback((id, dirty) => {
         const unsaved = dirty ?? (id === sessionId ? st?.dataset?.dirty === true : false)
         if (unsaved) {
@@ -9444,6 +9819,7 @@ function normalizeChoices(list) {
 
 
       const saveAs = useCallback(async () => {
+        const requestedSession = sessionId
         const path = st?.dataset?.sourcePath
         if (!path || st?.dataset?.temporary === true) {
           // A dropped file is only a copy in the workspace: ask where to write.
@@ -9451,17 +9827,19 @@ function normalizeChoices(list) {
           if (st?.dataset?.temporary === true) notify('这是拖入文件的副本，请选择保存位置')
           return
         }
-        setBusy(true)
+        setBusy(true, requestedSession)
         try {
           await api('api/save', { sessionId, path })
+          if (!sessionAlive(requestedSession)) return
           await refresh()
+          if (!sessionAlive(requestedSession)) return
           notify(tr('已保存 {0}', path))
         } catch (error) {
-          notify(error.message)
+          if (sessionAlive(requestedSession)) notify(error.message)
         } finally {
-          setBusy(false)
+          setBusy(false, requestedSession)
         }
-      }, [sessionId, st, refresh])
+      }, [sessionId, st, refresh, sessionAlive])
 
       // Static HTML snapshot of the output view; images keep their host URLs.
       // Titles can carry quotes from a variable label; the export is a
@@ -9581,13 +9959,13 @@ function normalizeChoices(list) {
 
       // 所有表格按顺序拼成一个 CSV，TABLE 行标出表名。
       const exportOutputCsv = useCallback(() => {
-        const tables = (st?.items ?? []).filter((item) => item.kind === 'table' && item.table?.matrix?.length)
+        const tables = (st?.items ?? []).filter((item) => item.kind === 'table' && tableMatrixOf(item).length > 0)
         if (tables.length === 0) { notify('还没有表格输出'); return }
         const parts = []
         for (const item of tables) {
           const name = (item.table?.caption || item.title || 'table').replace(/\s+/g, ' ').trim()
           parts.push(`TABLE,${name}`)
-          parts.push(tableToCsv(effectiveTableMatrix(item)))
+          parts.push(tableToCsv(tableMatrixOf(item)))
           parts.push('')
         }
         saveTextFile('pspp-output.csv', parts.join('\n'))
@@ -9595,21 +9973,81 @@ function normalizeChoices(list) {
       }, [st, notify])
 
       const editCell = useCallback(async (row, variable, value, cause = null) => {
-        const target = rowOffset + row
+        const requestedSession = sessionId
+        const baseOffset = rowOffset
+        const target = baseOffset + row
         try {
           // Typing below the last case adds the missing cases first, the way
           // SPSS lets you keep entering data past the bottom of the sheet.
           if (target >= (st?.dataset?.caseCount ?? 0)) {
-            for (let index = st?.dataset?.caseCount ?? 0; index <= target; index += 1) {
-              const appended = await api('api/case', { sessionId, action: 'append', values: {} })
-              setSt(appended.state)
+            const filled = await api('api/paste', {
+              sessionId,
+              cells: [{ row: target, variable, value }],
+              extend: true,
+            })
+            if (!sessionAlive(requestedSession)) return
+            const nextState = stateOf(filled)
+            skipCaseReloadRef.current = true
+            setSt(nextState)
+            setTotal(nextState.dataset.caseCount)
+            const shown = coerceCellDisplay(nextState.dataset.variables, variable, value)
+            const column = nextState.dataset.variables.findIndex((entry) => entry.name === variable)
+            const local = target - baseOffset
+            const currentRows = rowsRef.current
+            if (local >= 0 && local === currentRows.length) {
+              setRows((current) => {
+                if (current.length !== local) return current
+                const added = new Array(nextState.dataset.variables.length).fill(null)
+                if (column >= 0) added[column] = shown
+                return [...current, added]
+              })
+            } else if (local >= 0 && local < currentRows.length) {
+              setRows((current) => {
+                if (!current[local]) return current
+                const next = current.map((entry) => [...entry])
+                if (column >= 0) next[local][column] = shown
+                return next
+              })
+            } else {
+              // The window has a gap before the appended case (e.g. only the
+              // first 500 of 1000 rows were loaded). Re-read the missing rows
+              // from the host instead of inventing blank placeholders.
+              const count = local + 1
+              if (count > 0 && count <= 2000) {
+                try {
+                  const page = await loadRows(baseOffset, Math.max(500, count))
+                  if (!sessionAlive(requestedSession)) return
+                  replacePage(page, baseOffset, { keepSelection: true })
+                } catch (gapError) {
+                  if (!sessionAlive(requestedSession)) return
+                  try {
+                    await reloadFirstPage()
+                  } catch (fallbackError) {
+                    if (sessionAlive(requestedSession)) writeFailed(fallbackError)
+                    return
+                  }
+                }
+              } else {
+                try {
+                  await reloadFirstPage()
+                } catch (fallbackError) {
+                  if (sessionAlive(requestedSession)) writeFailed(fallbackError)
+                  return
+                }
+              }
             }
+            if (cause?.focus && sessionAlive(requestedSession)) {
+              window.setTimeout(() => document.querySelector('.ap-grid-wrap')?.focus({ preventScroll: true }), 0)
+            }
+            return
           }
           const result = await api('api/cell', { sessionId, row: target, variable, value })
+          if (!sessionAlive(requestedSession)) return
           setSt(result.state)
           setRows((current) => {
+            if (rowOffsetRef.current !== baseOffset) return current
             const next = current.map((entry) => [...entry])
-            const local = target - rowOffset
+            const local = target - baseOffset
             if (next[local]) {
               const column = result.state.dataset.variables.findIndex((entry) => entry.name === variable)
               next[local][column] = result.result.value
@@ -9621,9 +10059,9 @@ function normalizeChoices(list) {
           // keypress goes nowhere.
           if (cause?.focus) window.setTimeout(() => document.querySelector('.ap-grid-wrap')?.focus({ preventScroll: true }), 0)
         } catch (error) {
-          writeFailed(error)
+          if (sessionAlive(requestedSession)) writeFailed(error)
         }
-      }, [sessionId, st, rowOffset])
+      }, [sessionId, st, rowOffset, loadRows, replacePage, reloadFirstPage])
 
       const runAnalysis = (key) => {
         const spec = ANALYSIS_SPECS[key]
@@ -9636,7 +10074,13 @@ function normalizeChoices(list) {
       const menus = ([
         {
           label: '文件', items: [
-            { label: '新建数据', action: async () => { const value = await api('api/new', { sessionId }); setSt(stateOf(value)); setView('data') } },
+            { label: '新建数据', action: async () => {
+              const requestedSession = sessionId
+              const value = await api('api/new', { sessionId })
+              if (!sessionAlive(requestedSession)) return
+              setSt(stateOf(value))
+              setView('data')
+            } },
             { label: '打开数据…', action: () => setBrowser({ mode: 'open' }) },
             { label: '导入向导…', action: () => setBrowser({ mode: 'importWizard' }) },
             { label: '保存数据', action: saveAs },
@@ -9729,13 +10173,17 @@ function normalizeChoices(list) {
             { label: '新建变量（转到变量视图最后一行）', action: () => setView('variables') },
             { label: '批量导入值标签…', action: () => setDialog({ kind: 'valueLabels' }) },
             { label: '插入个案', action: async () => {
+              const requestedSession = sessionId
               const value = await api('api/case', { sessionId, action: 'append', values: {} })
+              if (!sessionAlive(requestedSession)) return
               setSt(stateOf(value))
               await reloadFirstPage()
             } },
             { label: '删除个案', action: async () => {
+              const requestedSession = sessionId
               if (!selected) { notify('先在数据视图里选中一个单元格'); return }
               const value = await api('api/case', { sessionId, action: 'delete', row: rowOffset + selected.row })
+              if (!sessionAlive(requestedSession)) return
               setSt(stateOf(value))
               await reloadFirstPage({ clearSelection: true })
             } },
@@ -9916,7 +10364,12 @@ function normalizeChoices(list) {
             { label: '运行语法', action: () => run(syntax, false, '语法') },
             { sep: true },
             { label: '分布计算器…', action: () => setDialog({ kind: 'distribution' }) },
-            { label: '清除输出', action: async () => { await api('api/clear', { sessionId }); await refresh() } },
+            { label: '清除输出', action: async () => {
+              const requestedSession = sessionId
+              await api('api/clear', { sessionId })
+              if (!sessionAlive(requestedSession)) return
+              await refresh()
+            } },
           ],
         },
         {
@@ -9982,7 +10435,8 @@ function normalizeChoices(list) {
       // or figure alt text contains the query; the status bar shows the count.
       const items = outputQuery
         ? allItems.filter((item) => {
-          const haystack = [item.title, item.alt, item.table?.caption, tableToCsv(effectiveTableMatrix(item))]
+          const matrixText = item.kind === 'table' ? tableToCsv(tableMatrixOf(item)) : ''
+          const haystack = [item.title, item.alt, item.table?.caption, matrixText]
             .filter(Boolean).join('\n').toLowerCase()
           return haystack.includes(outputQuery.toLowerCase())
         })
@@ -9996,12 +10450,20 @@ function normalizeChoices(list) {
         else if (key === 'crosstabs') runAnalysis('crosstabs')
         else if (key === 'correlation') runAnalysis('correlation')
         else if (key === 'regression') runAnalysis('regression')
-        else if (key === 'clear') { await api('api/clear', { sessionId }); await refresh() }
+        else if (key === 'clear') {
+          const requestedSession = sessionId
+          await api('api/clear', { sessionId: requestedSession })
+          if (!sessionAlive(requestedSession)) return
+          await refresh()
+        }
       }
 
       const runAction = (action) => {
+        const requestedSession = sessionId
         setMenu(null)
-        Promise.resolve(action?.()).catch((error) => notify(error.message))
+        Promise.resolve().then(() => action?.()).catch((error) => {
+          if (sessionAlive(requestedSession)) notify(error.message)
+        })
       }
 
       // SPSS right-aligns the accelerator in grey at the far edge of the item.
@@ -10113,9 +10575,16 @@ function normalizeChoices(list) {
           h('button', { className: 'ap-tool', onClick: retryLoad }, '重试'))
         : h('div', { className: 'ap-empty', role: 'status' }, '正在加载数据…')
 
+      const stateWithDataDir = st && !st.dataDir && scopeRef.current.dataDir
+        ? { ...st, dataDir: scopeRef.current.dataDir }
+        : st
       const inRightbarSurface = (event) => {
         const root = event.currentTarget
         return typeof root?.closest === 'function' && root.closest(RIGHTBAR_DROP_SELECTOR) !== null
+      }
+      const blockedByModal = (event) => {
+        if (event?.target?.closest?.('.ap-modal-mask')) return true
+        return visibleModalOpen()
       }
 
       return h(ApiScopeContext.Provider, { value: scopeRef.current }, h('div', {
@@ -10129,12 +10598,16 @@ function normalizeChoices(list) {
         'data-dsh-part': 'panel',
         onDragEnter: (event) => {
           if (inRightbarSurface(event)) return
+          if (blockedByModal(event)) { if (dragging) setDragging(false); return }
+          if (!isFileDrag(event)) return
           event.preventDefault()
           event.stopPropagation()
           setDragging(true)
         },
         onDragOver: (event) => {
           if (inRightbarSurface(event)) return
+          if (blockedByModal(event)) { if (dragging) setDragging(false); return }
+          if (!isFileDrag(event)) return
           event.preventDefault()
           event.stopPropagation()
           if (!dragging) setDragging(true)
@@ -10143,12 +10616,15 @@ function normalizeChoices(list) {
         // only a leave that leaves the panel entirely ends the drop state.
         onDragLeave: (event) => {
           if (inRightbarSurface(event)) return
+          if (!dragging) return
           event.stopPropagation()
           const next = event.relatedTarget
           if (!next || !event.currentTarget.contains(next)) setDragging(false)
         },
         onDrop: (event) => {
           if (inRightbarSurface(event)) return
+          if (blockedByModal(event)) { if (dragging) setDragging(false); return }
+          if (!isFileDrag(event)) { if (dragging) setDragging(false); return }
           event.preventDefault()
           event.stopPropagation()
           setDragging(false)
@@ -10337,9 +10813,12 @@ function normalizeChoices(list) {
                 gridLines: showGridLines,
                 widths: colWidths,
                 onWidth: setColWidth,
+                onNotify: notify,
                 onPaste: async (cells, options) => {
+                  const requestedSession = sessionId
                   try {
                     const value = await api('api/paste', { sessionId, cells, extend: options?.extend === true })
+                    if (!sessionAlive(requestedSession)) return
                     setSt(stateOf(value))
                     const added = []
                     if (value.result?.addedCases) added.push(tr('新增 {0} 个个案', value.result.addedCases))
@@ -10349,28 +10828,30 @@ function normalizeChoices(list) {
                     // reload the window when the paste changed the shape.
                     if (added.length > 0) {
                       const page = await loadRows(0, Math.max(500, rowOffset + rows.length))
+                      if (!sessionAlive(requestedSession)) return
                       replacePage(page, 0)
                     } else {
-                      const byName = new Map((value.state?.dataset?.variables ?? st?.dataset?.variables ?? [])
-                        .map((variable, column) => [variable.name, column]))
+                      const pasteVariables = value.state?.dataset?.variables ?? st?.dataset?.variables ?? []
+                      const byName = new Map(pasteVariables.map((variable, column) => [variable.name, column]))
                       setRows((current) => {
                         const next = current.map((entry) => [...entry])
                         for (const cell of cells) {
                           const column = byName.get(cell.variable)
                           const local = cell.row - rowOffset
-                          if (next[local] && column !== undefined) next[local][column] = cell.value
+                          if (next[local] && column !== undefined) next[local][column] = coerceCellDisplay(pasteVariables, cell.variable, cell.value)
                         }
                         return next
                       })
                     }
                     notify(tr('已粘贴 {0} 个单元格{1}', cells.length, added.length ? tr('（{0}）', added.join('、')) : ''))
                   } catch (error) {
-                    notify(error.message)
+                    if (sessionAlive(requestedSession)) writeFailed(error)
                   }
                 },
                 // A spare cell starts a new variable: name it V<n>, add it, then
                 // open the variable editor with that name ready to be changed.
                 onNewVariable: async (_offset, value, row) => {
+                  const requestedSession = sessionId
                   const taken = new Set(variables.map((variable) => variable.name))
                   let index = variables.length + 1
                   while (taken.has(`V${index}`)) index += 1
@@ -10378,26 +10859,44 @@ function normalizeChoices(list) {
                   const numeric = value !== undefined && value !== '' && Number.isFinite(Number(value))
                   try {
                     await api('api/variable', { sessionId, action: 'add', spec: { name, type: numeric ? 'numeric' : 'string', width: numeric ? 12 : Math.max(8, Math.min(255, String(value ?? '').length)), decimals: numeric ? 2 : 0 } })
+                    if (!sessionAlive(requestedSession)) return
                     const state = await refresh()
+                    if (!sessionAlive(requestedSession) || !state) return
                     if (value !== undefined && value !== '') {
-                      const lastRow = Math.max(0, (state?.dataset?.caseCount ?? 1) - 1)
-                      const target = Math.min(rowOffset + (row ?? 0), lastRow)
-                      const fill = await api('api/cell', { sessionId, row: target, variable: name, value })
-                      setSt(fill.state)
-                      setRows((current) => current.map((entry, line) => (line === target - rowOffset ? [...entry, fill.result.value] : entry)))
+                      if ((state?.dataset?.caseCount ?? 0) === 0) {
+                        const filled = await api('api/paste', { sessionId, cells: [{ row: 0, variable: name, value }], extend: true })
+                        if (!sessionAlive(requestedSession)) return
+                        const nextState = stateOf(filled)
+                        skipCaseReloadRef.current = true
+                        setTotal(nextState.dataset.caseCount)
+                        setSt(nextState)
+                        const nextVariables = nextState.dataset.variables ?? []
+                        const shown = coerceCellDisplay(nextVariables, name, value)
+                        setRows([nextVariables.map((entry) => (entry.name === name ? shown : null))])
+                        setRowOffset(0)
+                      } else {
+                        const lastRow = Math.max(0, state.dataset.caseCount - 1)
+                        const target = Math.min(rowOffset + (row ?? 0), lastRow)
+                        const fill = await api('api/cell', { sessionId, row: target, variable: name, value })
+                        if (!sessionAlive(requestedSession)) return
+                        setSt(fill.state)
+                        setRows((current) => current.map((entry, line) => (line === target - rowOffset ? [...entry, fill.result.value] : entry)))
+                      }
                     }
                   } catch (error) {
-                    notify(error.message)
+                    if (sessionAlive(requestedSession)) notify(error.message)
                   }
                 },
                 rowHeight,
                 freeze: { rows: freezeRows, cols: freezeCols },
                 onMoveVariable: async (name, position) => {
+                  const requestedSession = sessionId
                   try {
                     const value = await api('api/variable', { sessionId, action: 'move', name, position })
+                    if (!sessionAlive(requestedSession)) return
                     setSt(stateOf(value))
                   } catch (error) {
-                    notify(error.message)
+                    if (sessionAlive(requestedSession)) notify(error.message)
                   }
                 },
                 onCellMenu: (target) => setCellMenu({ ...target, row: rowOffset + target.row }),
@@ -10410,44 +10909,57 @@ function normalizeChoices(list) {
                   widths: colWidths,
                   onWidth: setColWidth,
                   onUpdate: async (name, patch) => {
+                    const requestedSession = sessionId
                     try {
                       const value = await api('api/variable', { sessionId, action: 'update', name, patch })
+                      if (!sessionAlive(requestedSession)) return
                       setSt(stateOf(value))
                     } catch (error) {
-                      notify(error.message)
+                      if (sessionAlive(requestedSession)) notify(error.message)
                     }
                   },
                   onBatch: (names) => setDialog({ kind: 'variableBatch', names }),
                   onAdd: async (name) => {
+                    const requestedSession = sessionId
                     try {
                       const value = await api('api/variable', { sessionId, action: 'add', spec: { name } })
+                      if (!sessionAlive(requestedSession)) return
                       setSt(stateOf(value))
                     } catch (error) {
-                      notify(error.message)
+                      if (sessionAlive(requestedSession)) notify(error.message)
                     }
                   },
                   onRename: async (from, to) => {
+                    const requestedSession = sessionId
                     try {
                       const value = await api('api/variable', { sessionId, action: 'update', name: from, patch: { name: to } })
+                      if (!sessionAlive(requestedSession)) return
                       setSt(stateOf(value))
                     } catch (error) {
-                      notify(error.message)
+                      if (sessionAlive(requestedSession)) notify(error.message)
                     }
                   },
                   onMove: async (name, position) => {
+                    const requestedSession = sessionId
                     try {
                       const value = await api('api/variable', { sessionId, action: 'move', name, position })
+                      if (!sessionAlive(requestedSession)) return
                       setSt(stateOf(value))
                     } catch (error) {
-                      notify(error.message)
+                      if (sessionAlive(requestedSession)) notify(error.message)
                     }
                   },
-                  onDelete: async (name) => {
+                  onDelete: async (target) => {
+                    const requestedSession = sessionId
+                    const names = Array.isArray(target) ? target : [target]
                     try {
-                      const value = await api('api/variable', { sessionId, action: 'delete', name })
-                      setSt(stateOf(value))
+                      for (const name of names) {
+                        const value = await api('api/variable', { sessionId, action: 'delete', name })
+                        if (!sessionAlive(requestedSession)) return
+                        setSt(stateOf(value))
+                      }
                     } catch (error) {
-                      notify(error.message)
+                      if (sessionAlive(requestedSession)) notify(error.message)
                     }
                   },
                   onEditLabels: (variable) => setLabelsDialog({
@@ -10477,6 +10989,7 @@ function normalizeChoices(list) {
                   setBrowser,
                   itemCsvRef,
                   onEditChart: async (chart) => {
+                    const requestedSession = sessionId
                     // Read the saved options first: the dialog must show what the
                     // chart currently looks like, otherwise 应用 silently clears it.
                     let current = null
@@ -10486,6 +10999,7 @@ function normalizeChoices(list) {
                     } catch {
                       current = null
                     }
+                    if (!sessionAlive(requestedSession)) return
                     setDialog({ kind: 'chart', ...chart, current })
                   },
                   onEditTable: (item) => setDialog({ kind: 'tableedit', item }),
@@ -10529,11 +11043,13 @@ function normalizeChoices(list) {
                   onTogglePick: (id) => (id === '__clear__' ? setReportPick(new Set()) : toggleReportPick(id)),
                   onReportExport: () => setBrowser({ mode: 'report', format: 'pdf' }),
                   onRemove: async (id) => {
+                    const requestedSession = sessionId
                     try {
                       const value = await api('api/output', { sessionId, action: 'remove', id })
+                      if (!sessionAlive(requestedSession)) return
                       setSt(stateOf(value))
                     } catch (error) {
-                      notify(error.message)
+                      if (sessionAlive(requestedSession)) notify(error.message)
                     }
                   },
                 })),
@@ -10716,6 +11232,7 @@ function normalizeChoices(list) {
               setDialog(null)
             },
             onRun: async (built, spec) => {
+              const requestedSession = sessionId
               if (built?.error) { notify(tr(built.error)); return }
               if (built?.restructure) {
                 await runRestructure(built.restructure, spec?.title)
@@ -10752,9 +11269,10 @@ function normalizeChoices(list) {
                 for (const plot of built.plots) {
                   try {
                     const value = await api('api/regressionPlot', { sessionId, kind: plot, regression: built.regression })
+                    if (!sessionAlive(requestedSession)) return
                     setSt(stateOf(value))
                   } catch (error) {
-                    notify(error.message)
+                    if (sessionAlive(requestedSession)) notify(error.message)
                   }
                 }
               }
@@ -10768,16 +11286,18 @@ function normalizeChoices(list) {
             from: dialog.from,
             onClose: () => setDialog(null),
             onRun: async ({ runId, type }) => {
+              const requestedSession = sessionId
               setDialog(null)
-              setBusy(true)
+              setBusy(true, requestedSession)
               try {
                 const value = await api('api/chart/redraw', { sessionId, runId, type })
+                if (!sessionAlive(requestedSession)) return
                 setSt(stateOf(value))
                 notify(tr('已重绘（{0}）', tr(type)))
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               } finally {
-                setBusy(false)
+                setBusy(false, requestedSession)
               }
             },
           })
@@ -10788,16 +11308,18 @@ function normalizeChoices(list) {
             preselected: [...reportPick],
             onClose: () => setDialog(null),
             onRun: async ({ items: ids, layout }) => {
+              const requestedSession = sessionId
               setDialog(null)
-              setBusy(true)
+              setBusy(true, requestedSession)
               try {
                 const value = await api('api/chartGrid', { sessionId, items: ids, layout })
+                if (!sessionAlive(requestedSession)) return
                 setSt(stateOf(value))
                 notify(tr('已拼版 {0} 张图（{1}）', ids.length, layout === '1x2' ? '1 × 2' : layout === '2x1' ? '2 × 1' : '2 × 2'))
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               } finally {
-                setBusy(false)
+                setBusy(false, requestedSession)
               }
             },
           })
@@ -10808,13 +11330,15 @@ function normalizeChoices(list) {
             current: dialog.current,
             onClose: () => setDialog(null),
             onApply: async (patch) => {
+              const requestedSession = sessionId
               setDialog(null)
               try {
                 const value = await api('api/chart/update', { sessionId, runId: dialog.runId, ...patch })
+                if (!sessionAlive(requestedSession)) return
                 setSt(stateOf(value))
                 notify('图表已更新')
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               }
             },
           })
@@ -10837,13 +11361,15 @@ function normalizeChoices(list) {
             names: dialog.names,
             onClose: () => setDialog(null),
             onRun: async (patch) => {
+              const requestedSession = sessionId
               setDialog(null)
               try {
                 const value = await api('api/variable', { sessionId, action: 'updateMany', names: dialog.names, patch })
+                if (!sessionAlive(requestedSession)) return
                 setSt(stateOf(value))
                 notify(tr('已修改 {0} 个变量', dialog.names.length))
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               }
             },
           })
@@ -10942,11 +11468,10 @@ function normalizeChoices(list) {
           ? h(ImportDialog, {
             path: dialog.path,
             hasHeader: dialog.hasHeader,
-            onClose: () => setDialog(null),
+            onClose: () => { void closePathDialog() },
             onRun: async (importOptions) => {
               const { path, seed, title } = dialog
-              setDialog(null)
-              await openPath(path, { seed, title, import: importOptions })
+              await closePathDialog(() => openPath(path, { seed, title, import: importOptions }))
             },
           })
           : null,
@@ -10983,12 +11508,14 @@ function normalizeChoices(list) {
             existing: st?.mrSets ?? [],
             onClose: () => setDialog(null),
             onSave: async (setDefinition) => {
+              const requestedSession = sessionId
               setDialog(null)
               try {
                 const value = await api('api/mrset', { sessionId, action: 'define', set: setDefinition })
+                if (!sessionAlive(requestedSession)) return
                 setSt(stateOf(value))
                 notify(tr('已定义多选题 {0}', setDefinition.name))
-              } catch (error) { notify(error.message) }
+              } catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
             },
           })
           : null,
@@ -11005,6 +11532,7 @@ function normalizeChoices(list) {
             kind: dialog.kind,
             notify,
             onRan: (value) => {
+              if (!sessionAlive(sessionId)) return
               // 跑完直接切到输出：用户点「运行」要的就是那张表，不是还停在建议上。
               setSt(stateOf(value))
               setView('output')
@@ -11024,7 +11552,7 @@ function normalizeChoices(list) {
         dialog?.kind === 'power'
           ? h(PowerDialog, {
             sessionId,
-            onDone: (value) => { setSt(stateOf(value)); setView('output') },
+            onDone: (value) => { if (!sessionAlive(sessionId)) return; setSt(stateOf(value)); setView('output') },
             onClose: () => setDialog(null),
             notify,
           })
@@ -11033,7 +11561,7 @@ function normalizeChoices(list) {
           ? h(GuideDialog, {
             sessionId,
             hasData: (st?.dataset?.caseCount ?? 0) > 0,
-            onDone: (value) => { setSt(stateOf(value)); setView('output') },
+            onDone: (value) => { if (!sessionAlive(sessionId)) return; setSt(stateOf(value)); setView('output') },
             onClose: () => setDialog(null),
             notify,
           })
@@ -11042,13 +11570,13 @@ function normalizeChoices(list) {
           ? h(ReproDialog, {
             sessionId,
             onClose: () => setDialog(null),
-            notify: (text) => notify(text),
+            notify: (text) => { if (sessionAlive(sessionId)) notify(text) },
           })
           : null,
         dialog?.kind === 'commands'
           ? h(CommandFinderDialog, {
             commands: flattenCommands(menus),
-            onRun: (action) => { setDialog(null); void action() },
+            onRun: (action) => { setDialog(null); runAction(action) },
             onClose: () => setDialog(null),
           })
           : null,
@@ -11068,14 +11596,14 @@ function normalizeChoices(list) {
           : null,
         dialog?.kind === 'feedback'
           ? h(FeedbackDialog, {
-            state: st,
+            state: stateWithDataDir,
             onClose: () => setDialog(null),
             notify,
           })
           : null,
         dialog?.kind === 'about'
           ? h(AboutDialog, {
-            state: st,
+            state: stateWithDataDir,
             onClose: () => setDialog(null),
             checkForUpdate,
             notify,
@@ -11090,6 +11618,7 @@ function normalizeChoices(list) {
             setBrowser,
             onClose: () => setDialog(null),
             onAssign: async (name, labels, merge, allSameType) => {
+              const requestedSession = sessionId
               setDialog(null)
               const type = variables.find((variable) => variable.name === name)?.type
               const targets = allSameType === true
@@ -11098,13 +11627,14 @@ function normalizeChoices(list) {
               try {
                 for (const entry of targets) {
                   const value = await api('api/valuelabels', { sessionId, name: entry, labels, merge })
+                  if (!sessionAlive(requestedSession)) return
                   setSt(stateOf(value))
                 }
                 const count = Object.keys(labels).length
                 notify(targets.length > 1
                   ? tr('已给 {0} 个变量各写入 {1} 条值标签', targets.length, count)
                   : tr('已给 {0} 写入 {1} 条值标签', name, count))
-              } catch (error) { notify(error.message) }
+              } catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
             },
           })
           : null,
@@ -11116,12 +11646,15 @@ function normalizeChoices(list) {
             busy,
             onClose: () => setDialog(null),
             onPreview: async (options) => {
+              const requestedSession = sessionId
               try {
                 const value = await api('api/previewImport', { sessionId, path: dialog.path, options })
+                if (!sessionAlive(requestedSession)) return
                 setDialog((current) => (current && current.kind === 'importWizard'
                   ? { ...current, preview: value.result, previewError: null }
                   : current))
               } catch (error) {
+                if (!sessionAlive(requestedSession)) return
                 // A stale table next to a toast that already faded reads as
                 // "the numbers were applied". Clear it and keep the reason.
                 setDialog((current) => (current && current.kind === 'importWizard'
@@ -11142,11 +11675,10 @@ function normalizeChoices(list) {
             path: dialog.path,
             sheets: dialog.sheets,
             hasHeader: dialog.hasHeader,
-            onClose: () => setDialog(null),
+            onClose: () => { void closePathDialog() },
             onRun: async (sheetOptions) => {
               const { path, seed, title } = dialog
-              setDialog(null)
-              await openPath(path, { seed, title, import: sheetOptions })
+              await closePathDialog(() => openPath(path, { seed, title, import: sheetOptions }))
             },
           })
           : null,
@@ -11156,8 +11688,10 @@ function normalizeChoices(list) {
             variables,
             onClose: () => setDialog(null),
             onFind: async (spec) => {
+              const requestedSession = sessionId
               try {
                 const value = await api('api/find', { sessionId, query: spec.query, options: spec })
+                if (!sessionAlive(requestedSession)) return
                 const match = value.result.matches[0]
                 if (!match) { notify('没有找到匹配的内容'); return }
                 setDialog(null)
@@ -11166,6 +11700,7 @@ function normalizeChoices(list) {
                 if (localMatch < 0 || localMatch >= rows.length) {
                   const from = Math.max(0, match.row - 200)
                   const page = await loadRows(from, 500)
+                  if (!sessionAlive(requestedSession)) return
                   replacePage(page, from, { keepSelection: true })
                   selectProgrammatic({ row: Math.max(0, Math.min(page.rows.length - 1, match.row - from)), column: match.column })
                 } else {
@@ -11173,18 +11708,21 @@ function normalizeChoices(list) {
                 }
                 notify(tr('找到 {0}{1} 处，第一处在第 {2} 行的 {3}', value.result.total, value.result.truncated ? '+' : '', match.row + 1, match.variable))
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               }
             },
             onReplace: async (spec) => {
+              const requestedSession = sessionId
               try {
                 const value = await api('api/replace', { sessionId, find: spec.find, replace: spec.replace, options: spec })
+                if (!sessionAlive(requestedSession)) return
                 setSt(stateOf(value))
                 await reloadFirstPage()
+                if (!sessionAlive(requestedSession)) return
                 setDialog(null)
                 notify(value.result.replaced > 0 ? tr('已替换 {0} 处', value.result.replaced) : '没有可替换的内容')
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               }
             },
           })
@@ -11196,15 +11734,17 @@ function normalizeChoices(list) {
             onClose: () => setDialog(null),
             onBrowse: () => setBrowser({ mode: 'convert' }),
             onRun: async (spec) => {
-              setBusy(true)
+              const requestedSession = sessionId
+              setBusy(true, requestedSession)
               try {
                 const value = await api('api/convert', { sessionId, path: spec.path })
+                if (!sessionAlive(requestedSession)) return
                 setDialog(null)
                 notify(tr('已转换为 {0}：{1}（{2} KB）', String(value.result.format).toUpperCase(), value.result.path, Math.round(value.result.bytes / 1024)))
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               } finally {
-                setBusy(false)
+                setBusy(false, requestedSession)
               }
             },
           })
@@ -11218,17 +11758,20 @@ function normalizeChoices(list) {
             onClose: () => setDialog(null),
             onRun: async (spec) => {
               if (!spec) { notify('请填写对方文件路径'); return }
-              setBusy(true)
+              const requestedSession = sessionId
+              setBusy(true, requestedSession)
               try {
                 const value = await api('api/merge', { sessionId, kind: dialog.mode, path: spec.path, by: spec.by })
+                if (!sessionAlive(requestedSession)) return
                 setSt(stateOf(value))
                 await reloadFirstPage()
+                if (!sessionAlive(requestedSession)) return
                 setDialog(null)
                 notify(dialog.mode === 'match' ? '已按关键变量合并' : '已添加个案')
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               } finally {
-                setBusy(false)
+                setBusy(false, requestedSession)
               }
             },
           })
@@ -11238,17 +11781,23 @@ function normalizeChoices(list) {
             title: tr('值标签 — {0}', labelsDialog.name),
             onCancel: () => setLabelsDialog(null),
             onOk: async () => {
-              const entries = labelsDialog.text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-              const labels = {}
-              for (const line of entries) {
-                const at = line.indexOf('=')
-                if (at < 0) { notify(tr('无法解析「{0}」，应为 值=标签', line)); return }
-                labels[line.slice(0, at).trim()] = line.slice(at + 1).trim()
+              const requestedSession = sessionId
+              try {
+                const entries = labelsDialog.text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+                const labels = {}
+                for (const line of entries) {
+                  const at = line.indexOf('=')
+                  if (at < 0) { notify(tr('无法解析「{0}」，应为 值=标签', line)); return }
+                  labels[line.slice(0, at).trim()] = line.slice(at + 1).trim()
+                }
+                const value = await api('api/variable', { sessionId, action: 'update', name: labelsDialog.name, patch: { valueLabels: labels } })
+                if (!sessionAlive(requestedSession)) return
+                setSt(stateOf(value))
+                setLabelsDialog(null)
+                notify(tr('已更新 {0} 的 {1} 个值标签', labelsDialog.name, Object.keys(labels).length))
+              } catch (error) {
+                if (sessionAlive(requestedSession)) writeFailed(error)
               }
-              const value = await api('api/variable', { sessionId, action: 'update', name: labelsDialog.name, patch: { valueLabels: labels } })
-              setSt(stateOf(value))
-              setLabelsDialog(null)
-              notify(tr('已更新 {0} 的 {1} 个值标签', labelsDialog.name, Object.keys(labels).length))
             },
           },
           h('div', { className: 'ap-hint' }, '每行一个：值=标签。保存后数据视图显示标签，写回数据文件时写入 VALUE LABELS。'),
@@ -11417,21 +11966,25 @@ function normalizeChoices(list) {
             item: dialog.item,
             edits: dialog.item.table?.edits ?? null,
             onSave: async (next) => {
+              const requestedSession = sessionId
               try {
                 const value = await api('api/tableEdit', { sessionId, id: dialog.item.id, edits: next })
+                if (!sessionAlive(requestedSession)) return
                 setSt(stateOf(value))
                 setDialog(null)
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               }
             },
             onReset: async () => {
+              const requestedSession = sessionId
               try {
                 const value = await api('api/tableEdit', { sessionId, id: dialog.item.id, edits: null })
+                if (!sessionAlive(requestedSession)) return
                 setSt(stateOf(value))
                 setDialog(null)
               } catch (error) {
-                notify(error.message)
+                if (sessionAlive(requestedSession)) notify(error.message)
               }
             },
             onClose: () => setDialog(null),
@@ -11540,28 +12093,36 @@ function normalizeChoices(list) {
             onClose: () => setBrowser(null),
             onPick: async (path) => {
               const mode = browser.mode
+              const requestedSession = sessionId
               setBrowser(null)
               if (mode === 'open') return openPath(path)
               if (mode === 'importWizard') {
-                setBusy(true)
+                setBusy(true, requestedSession)
                 try {
                   // The wizard opens on the file as the import would guess it;
                   // every change re-asks, so the preview is never stale.
                   const value = await api('api/previewImport', { sessionId, path, options: {} })
+                  if (!sessionAlive(requestedSession)) return
                   setDialog({ kind: 'importWizard', path, preview: value.result, title: basenameOf(path) })
                 } catch (error) {
-                  notify(error.message)
+                  if (sessionAlive(requestedSession)) notify(error.message)
                 } finally {
-                  setBusy(false)
+                  setBusy(false, requestedSession)
                 }
                 return
               }
               if (mode === 'merge') { setDialog((prev) => (prev && prev.kind === 'merge' ? { ...prev, path } : prev)); return }
               if (mode === 'save') {
-                setBusy(true)
-                try { await api('api/save', { sessionId, path }); await refresh(); notify(tr('已保存 {0}', path)) }
-                catch (error) { notify(error.message) }
-                finally { setBusy(false) }
+                setBusy(true, requestedSession)
+                try {
+                  await api('api/save', { sessionId, path })
+                  if (!sessionAlive(requestedSession)) return
+                  await refresh()
+                  if (!sessionAlive(requestedSession)) return
+                  notify(tr('已保存 {0}', path))
+                }
+                catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
+                finally { setBusy(false, requestedSession) }
                 return
               }
               if (mode === 'convert') { setConvertPath(path); setDialog({ kind: 'convert' }); return }
@@ -11569,27 +12130,30 @@ function normalizeChoices(list) {
                 if (!syntax.trim()) { notify('语法编辑器是空的，先写点东西再保存'); return }
                 try {
                   const value = await api('api/saveSyntax', { sessionId, path, text: syntax })
+                  if (!sessionAlive(requestedSession)) return
                   notify(tr('已保存语法 {0}（{1} 字节）', value.result.path, value.result.bytes))
-                } catch (error) { notify(error.message) }
+                } catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
                 return
               }
               if (mode === 'office') {
-                setBusy(true)
+                setBusy(true, requestedSession)
                 try {
                   const value = await api('api/exportOffice', { sessionId, path, scope: browser.scope ?? 'session', formulas: browser.formulas !== false, data: browser.dataSheet === true, items: browser.only ?? null })
+                  if (!sessionAlive(requestedSession)) return
                   const r = value.result
                   notify(tr('已导出 {0}（{1} KB，{2} 个表、{3} 张图）', r.path, Math.round(r.bytes / 1024), r.tables, r.images))
-                } catch (error) { notify(error.message) }
-                finally { setBusy(false) }
+                } catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
+                finally { setBusy(false, requestedSession) }
                 return
               }
               if (mode === 'chartExport') {
-                setBusy(true)
+                setBusy(true, requestedSession)
                 try {
                   const value = await api('api/chart/export', { sessionId, runId: browser.runId, path, format: browser.format, scale: browser.scale })
+                  if (!sessionAlive(requestedSession)) return
                   notify(tr('已导出 {0}（{1} KB）', value.result.path, Math.round(value.result.bytes / 1024)))
-                } catch (error) { notify(error.message) }
-                finally { setBusy(false) }
+                } catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
+                finally { setBusy(false, requestedSession) }
                 return
               }
               if (mode === 'labelFile') {
@@ -11599,22 +12163,27 @@ function normalizeChoices(list) {
                 return
               }
               if (mode === 'export') {
-                setBusy(true)
-                try { await api('api/export', { sessionId, path }); notify(tr('已导出 {0}', path)) }
-                catch (error) { notify(error.message) }
-                finally { setBusy(false) }
+                setBusy(true, requestedSession)
+                try {
+                  await api('api/export', { sessionId, path })
+                  if (!sessionAlive(requestedSession)) return
+                  notify(tr('已导出 {0}', path))
+                }
+                catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
+                finally { setBusy(false, requestedSession) }
                 return
               }
               if (mode === 'itemCsv') {
                 const pending = itemCsvRef.current
                 itemCsvRef.current = null
                 if (!pending) { notify('没有可导出的表格：重新点一次「导出 CSV…」'); return }
-                setBusy(true)
+                setBusy(true, requestedSession)
                 try {
                   const value = await api('api/writeText', { sessionId, path, text: pending.text })
+                  if (!sessionAlive(requestedSession)) return
                   notify(tr('已导出 {0}（{1} KB）', value.result.path, Math.round(value.result.bytes / 1024)))
-                } catch (error) { notify(error.message) }
-                finally { setBusy(false) }
+                } catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
+                finally { setBusy(false, requestedSession) }
                 return
               }
               if (mode === 'reportBook') {
@@ -11628,7 +12197,7 @@ function normalizeChoices(list) {
                   notify(tr('文件名要以 .docx 或 .html 结尾：它决定报告格式'))
                   return
                 }
-                setBusy(true)
+                setBusy(true, requestedSession)
                 try {
                   const value = await api('api/reportBook', {
                     sessionId,
@@ -11637,10 +12206,11 @@ function normalizeChoices(list) {
                     title: browser.reportTitle ?? '',
                     subtitle: browser.reportSubtitle ?? '',
                   })
+                  if (!sessionAlive(requestedSession)) return
                   const result = value.result ?? {}
                   notify(tr('已生成报告 {0}（{1} 表 {2} 图，{3} KB）', result.path, result.tables ?? 0, result.figures ?? 0, Math.round((result.bytes ?? 0) / 1024)))
-                } catch (error) { notify(error.message) }
-                finally { setBusy(false) }
+                } catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
+                finally { setBusy(false, requestedSession) }
                 return
               }
               if (mode === 'report') {
@@ -11650,7 +12220,7 @@ function normalizeChoices(list) {
                   .map((item) => String(item.script).trim())
                   .filter(Boolean)
                 if (scripts.length === 0) { notify('报告卡里还没有可重放的语法'); return }
-                setBusy(true)
+                setBusy(true, requestedSession)
                 try {
                   const value = await api('api/exportReport', {
                     sessionId,
@@ -11658,18 +12228,20 @@ function normalizeChoices(list) {
                     format: browser.format,
                     script: scripts.join('\n'),
                   })
+                  if (!sessionAlive(requestedSession)) return
                   notify(tr('已导出报告卡 {0}（{1} KB，{2} 个结果）', value.result.path, Math.round(value.result.bytes / 1024), scripts.length))
-                } catch (error) { notify(error.message) }
-                finally { setBusy(false) }
+                } catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
+                finally { setBusy(false, requestedSession) }
                 return
               }
               if (mode === 'exportdoc') {
-                setBusy(true)
+                setBusy(true, requestedSession)
                 try {
                   const value = await api('api/exportDoc', { sessionId, path, format: browser.format })
+                  if (!sessionAlive(requestedSession)) return
                   notify(tr('已导出 {0}（{1} KB）', value.result.path, Math.round(value.result.bytes / 1024)))
-                } catch (error) { notify(error.message) }
-                finally { setBusy(false) }
+                } catch (error) { if (sessionAlive(requestedSession)) notify(error.message) }
+                finally { setBusy(false, requestedSession) }
               }
             },
           })
@@ -12058,6 +12630,7 @@ function normalizeChoices(list) {
       const load = useCallback(async () => {
         try {
           const payload = await api('api/settings')
+          CONFIGURED_RUN_TIMEOUT_MS = Number(payload?.settings?.timeoutMs) || 0
           setData(payload)
           setForm({
             maxRows: payload.settings.maxRows,
@@ -12098,6 +12671,7 @@ function normalizeChoices(list) {
               allowedDirs: String(form.allowedDirs ?? '').split('\n').map((line) => line.trim()).filter(Boolean),
             },
           })
+          CONFIGURED_RUN_TIMEOUT_MS = Number(payload?.settings?.timeoutMs) || 0
           setData(payload)
           setStatus('已保存。界面语言、表格样式、允许的目录、导出上限立即生效；载入上限与超时在下一次使用生效。')
           savedOk = true
@@ -12204,6 +12778,18 @@ function normalizeChoices(list) {
       // dialog; tests still need a handle on it, and a dialog is one click away
       // from a test that does not want to drive the menu.
       globalThis.__AP_TEST_HOOKS__.settingsForm = SettingsForm
+      globalThis.__AP_TEST_HOOKS__.VariableGrid = VariableGrid
+      globalThis.__AP_TEST_HOOKS__.DataGrid = DataGrid
+      globalThis.__AP_TEST_HOOKS__.PartialDialog = PartialDialog
+      globalThis.__AP_TEST_HOOKS__.AnalysisDialog = AnalysisDialog
+      globalThis.__AP_TEST_HOOKS__.SyntaxEditor = SyntaxEditor
+      globalThis.__AP_TEST_HOOKS__.OutputDoc = OutputDoc
+      globalThis.__AP_TEST_HOOKS__.ImportWizard = ImportWizard
+      globalThis.__AP_TEST_HOOKS__.htmlTableMatrix = htmlTableMatrix
+      globalThis.__AP_TEST_HOOKS__.tableMatrixOf = tableMatrixOf
+      globalThis.__AP_TEST_HOOKS__.apiRequest = apiRequest
+      globalThis.__AP_TEST_HOOKS__.apiTimeoutMs = apiTimeoutMs
+      globalThis.__AP_TEST_HOOKS__.createApiScope = createApiScope
     }
 
     // Data files that only a statistics tool can make sense of. Clicking one in
@@ -12335,7 +12921,8 @@ function normalizeChoices(list) {
 
     const RIGHTBAR_DROP_SELECTOR = '[data-sidebar-right-session], [data-sidebar-right-panel], [data-rightbar-col]'
     const RIGHTBAR_DROP_SKIP = '[data-sidebar-surface="files"], [data-files-page], [data-files-navigator], a, input, textarea, select, [contenteditable]:not([contenteditable="false"])'
-    let dropToastTimer = 0
+    let dropToastSeq = 0
+    const activeDropToasts = new Set()
 
     function isDataFileName(name) {
       const text = typeof name === 'string' ? name : ''
@@ -12343,17 +12930,45 @@ function normalizeChoices(list) {
       return dot >= 0 && DATA_VIEWER_EXTS.has(text.slice(dot + 1).toLowerCase())
     }
 
+    function isFileDrag(event) {
+      const transfer = event?.dataTransfer
+      if (!transfer) return false
+      try {
+        const types = Array.from(transfer.types ?? [])
+        if (types.includes('Files') || types.includes('application/x-moz-file')) return true
+      } catch { /* unreadable transfer */ }
+      try {
+        return Array.from(transfer.files ?? []).length > 0
+      } catch { return false }
+    }
+
     function dropFilesOf(event) {
       const transfer = event.dataTransfer
       if (!transfer) return { files: [], fileDrag: false }
       let files = []
-      let types = []
       try { files = Array.from(transfer.files ?? []) } catch { files = [] }
-      try { types = Array.from(transfer.types ?? []) } catch { types = [] }
-      return {
-        files,
-        fileDrag: files.length > 0 || types.includes('Files') || types.includes('application/x-moz-file'),
+      return { files, fileDrag: isFileDrag(event) }
+    }
+
+    function mountedSessionOf(service) {
+      try {
+        const mounted = service?.mounted
+        const value = typeof mounted?.getSnapshot === 'function' ? mounted.getSnapshot()
+          : typeof mounted === 'string' ? mounted : ''
+        return typeof value === 'string' ? value : ''
+      } catch { return '' }
+    }
+
+    function sessionCwdOf(sctx, ctx, sessionId) {
+      if (!sessionId) return ''
+      for (const scope of [sctx, ctx]) {
+        try {
+          const service = (typeof scope?.get === 'function' ? scope.get('sessions') : undefined) ?? scope?.sessions
+          const cwd = service?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
+          if (typeof cwd === 'string' && cwd) return cwd
+        } catch { /* older host or no session list */ }
       }
+      return ''
     }
 
     function rightbarServiceOf(sctx, ctx) {
@@ -12370,6 +12985,7 @@ function normalizeChoices(list) {
 
     function rightbarDropTarget(event, sctx, ctx) {
       if (event.defaultPrevented) return null
+      if (visibleModalOpen()) return null
       const target = event.target
       if (!target || typeof target.closest !== 'function') return null
       const container = target.closest(RIGHTBAR_DROP_SELECTOR)
@@ -12381,45 +12997,101 @@ function normalizeChoices(list) {
         const owner = container.closest('[data-sidebar-right-session]') ?? container
         sessionId = owner.getAttribute?.('data-sidebar-right-session') ?? ''
       } catch { sessionId = '' }
-      if (!sessionId) {
-        try {
-          const mounted = service.mounted
-          const value = typeof mounted?.getSnapshot === 'function' ? mounted.getSnapshot()
-            : typeof mounted === 'string' ? mounted : ''
-          sessionId = typeof value === 'string' ? value : ''
-        } catch { sessionId = '' }
-      }
+      const mountedAtDrop = mountedSessionOf(service)
+      if (!sessionId) sessionId = mountedAtDrop
       if (!sessionId) return null
       const drag = dropFilesOf(event)
       if (!drag.fileDrag) return null
-      return { container, service, sessionId, ...drag }
+      return { container, service, sessionId, mountedAtDrop, cwd: sessionCwdOf(sctx, ctx, sessionId), ...drag }
+    }
+
+    function layoutDropToasts() {
+      if (typeof document === 'undefined') return
+      let bottom = 24
+      for (const node of document.querySelectorAll('.ap-drop-toast')) {
+        node.style.bottom = `${bottom}px`
+        let height = 0
+        try {
+          const rect = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null
+          height = Number(rect?.height) || Number(node.offsetHeight) || 0
+        } catch { height = 0 }
+        bottom += height > 0 ? height + 10 : 44
+      }
+    }
+
+    function createDropToast() {
+      const noop = { node: null, set() {}, remove() {}, close() {} }
+      if (typeof document === 'undefined' || !document.body) return noop
+      try {
+        ensureStyle()
+        const existing = document.querySelectorAll('.ap-drop-toast')
+        const toast = document.createElement('div')
+        toast.className = 'ap-toast ap-drop-toast'
+        toast.dataset.dropToast = String((dropToastSeq += 1))
+        toast.style.position = 'fixed'
+        toast.style.right = '20px'
+        toast.style.zIndex = '9999'
+        const first = existing[0]
+        if (first?.parentNode === document.body) document.body.insertBefore(toast, first)
+        else document.body.appendChild(toast)
+        let timer = 0
+        let closed = false
+        const entry = {
+          node: toast,
+          set(message) {
+            if (closed || !message) return
+            toast.textContent = message
+            if (!toast.parentNode && document.body) {
+              const first = document.querySelector('.ap-drop-toast')
+              if (first) document.body.insertBefore(toast, first)
+              else document.body.appendChild(toast)
+            }
+            layoutDropToasts()
+            if (timer) clearTimeout(timer)
+            timer = setTimeout(() => {
+              timer = 0
+              entry.close()
+            }, 5000)
+          },
+          remove() {
+            entry.close()
+          },
+          close() {
+            if (closed) return
+            closed = true
+            if (timer) clearTimeout(timer)
+            timer = 0
+            activeDropToasts.delete(entry)
+            if (toast.parentNode) toast.parentNode.removeChild(toast)
+            layoutDropToasts()
+          },
+        }
+        activeDropToasts.add(entry)
+        layoutDropToasts()
+        return entry
+      } catch { return noop }
+    }
+
+    function removeAllDropToasts() {
+      for (const toast of Array.from(activeDropToasts)) toast.close()
+      if (typeof document === 'undefined') return
+      try {
+        for (const node of document.querySelectorAll('.ap-drop-toast')) {
+          if (node.parentNode) node.parentNode.removeChild(node)
+        }
+      } catch { /* no document body */ }
     }
 
     function showDropToast(message) {
-      if (!message || typeof document === 'undefined' || !document.body) return
-      try {
-        ensureStyle()
-        let toast = document.querySelector('.ap-drop-toast')
-        if (!toast) {
-          toast = document.createElement('div')
-          toast.className = 'ap-toast ap-drop-toast'
-          toast.style.position = 'fixed'
-          toast.style.right = '20px'
-          toast.style.bottom = '24px'
-          toast.style.zIndex = '9999'
-          document.body.appendChild(toast)
-        }
-        toast.textContent = message
-        if (dropToastTimer) clearTimeout(dropToastTimer)
-        dropToastTimer = setTimeout(() => {
-          dropToastTimer = 0
-          if (toast && toast.parentNode) toast.parentNode.removeChild(toast)
-        }, 5000)
-      } catch { /* a notice must never break the drop */ }
+      if (!message) return null
+      const toast = createDropToast()
+      toast.set(message)
+      return toast
     }
 
-    async function openDroppedDataFiles(files, sessionId, service) {
-      showDropToast(tr('正在上传数据文件…'))
+    async function openDroppedDataFiles(files, target, isAlive) {
+      const { sessionId, service, cwd } = target
+      const summary = { opened: [], failed: [], saved: [] }
       for (const file of files) {
         try {
           const bytes = new Uint8Array(await file.arrayBuffer())
@@ -12427,24 +13099,67 @@ function normalizeChoices(list) {
           for (let at = 0; at < bytes.length; at += 0x8000) {
             binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 0x8000))
           }
-          const value = await api('api/upload', { sessionId, name: file.name, data: btoa(binary) })
+          const value = await api('api/upload', {
+            sessionId,
+            ...(cwd ? { cwd } : {}),
+            name: file.name,
+            data: btoa(binary),
+          })
           const uploaded = value?.result ?? {}
           const path = typeof uploaded.path === 'string' ? uploaded.path : ''
           if (!path) throw new Error(tr('上传没有返回文件路径'))
           const name = typeof uploaded.name === 'string' && uploaded.name ? uploaded.name : file.name
-          service.openResource(sessionFilePath(sessionId, path), {
-            kind: RIGHT_TAB_KIND,
-            params: { title: name },
-          })
-          showDropToast(tr('已拖入 {0}：原路径未知（浏览器不给路径），要写回原文件请用「文件 → 打开数据…」', file.name))
+          const mountedNow = mountedSessionOf(service)
+          if (!isAlive() || mountedNow !== sessionId) {
+            const reason = !isAlive() ? tr('面板已关闭')
+              : mountedNow === '' ? tr('无法确认当前会话') : tr('当前会话已切换')
+            summary.saved.push({ name: file.name, reason })
+            continue
+          }
+          try {
+            service.openResource(sessionFilePath(sessionId, path), {
+              kind: RIGHT_TAB_KIND,
+              params: { title: name },
+            })
+            summary.opened.push(file.name)
+          } catch (error) {
+            summary.saved.push({ name: file.name, reason: error?.message ?? String(error) })
+          }
         } catch (error) {
-          showDropToast(tr('上传失败：{0}', error?.message ?? String(error)))
+          summary.failed.push({ name: file.name, reason: error?.message ?? String(error) })
         }
       }
+      return summary
+    }
+
+    function summarizeDropResults(summary, skipped) {
+      const parts = []
+      if (summary.opened.length > 0) {
+        parts.push(tr('已拖入 {0}：原路径未知（浏览器不给路径），要写回原文件请用「文件 → 打开数据…」', summary.opened.join('、')))
+      }
+      if (summary.failed.length > 0) {
+        const text = summary.failed.length === 1 && summary.opened.length === 0 && summary.saved.length === 0
+          ? summary.failed[0].reason
+          : summary.failed.map((entry) => `${entry.name}（${entry.reason}）`).join('；')
+        parts.push(tr('上传失败：{0}', text))
+      }
+      if (summary.saved.length > 0) {
+        parts.push(tr('已上传保存，但未打开标签页：{0}', summary.saved.map((entry) => `${entry.name}（${entry.reason}）`).join('；')))
+      }
+      if (skipped.length > 0) {
+        if (summary.opened.length === 0 && summary.failed.length === 0 && summary.saved.length === 0) {
+          parts.push(tr('只支持 .sav / .por / .sys / .dta 数据文件'))
+        } else {
+          parts.push(tr('已跳过 {0}：{1}', skipped.join('、'), tr('只支持 .sav / .por / .sys / .dta 数据文件')))
+        }
+      }
+      return parts.join('；')
     }
 
     function installRightbarDataDrop(sctx, ctx) {
       if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {}
+      let disposed = false
+      const isAlive = () => !disposed
       const onDragEnter = (event) => {
         const drop = rightbarDropTarget(event, sctx, ctx)
         if (!drop) return
@@ -12464,21 +13179,31 @@ function normalizeChoices(list) {
         event.preventDefault()
         event.stopPropagation()
         const dataFiles = drop.files.filter((file) => isDataFileName(file?.name))
+        const skipped = drop.files.filter((file) => !isDataFileName(file?.name)).map((file) => file?.name || '?')
         if (dataFiles.length === 0) {
-          showDropToast(tr('只支持 .sav / .por / .sys / .dta 数据文件'))
+          if (skipped.length > 0) showDropToast(summarizeDropResults({ opened: [], failed: [], saved: [] }, skipped))
           return
         }
-        openDroppedDataFiles(dataFiles, drop.sessionId, drop.service)
-        if (dataFiles.length < drop.files.length) showDropToast(tr('只支持 .sav / .por / .sys / .dta 数据文件'))
+        const toast = createDropToast()
+        toast.set(tr('正在上传数据文件…'))
+        void openDroppedDataFiles(dataFiles, drop, isAlive)
+          .then((summary) => {
+            toast.set(summarizeDropResults(summary, skipped))
+          })
+          .catch((error) => {
+            toast.set(tr('上传失败：{0}', error?.message ?? String(error)))
+          })
       }
       const capture = true
       document.addEventListener('dragenter', onDragEnter, capture)
       document.addEventListener('dragover', onDragOver, capture)
       document.addEventListener('drop', onDrop, capture)
       return () => {
+        disposed = true
         document.removeEventListener('dragenter', onDragEnter, capture)
         document.removeEventListener('dragover', onDragOver, capture)
         document.removeEventListener('drop', onDrop, capture)
+        removeAllDropToasts()
       }
     }
 
@@ -12491,12 +13216,15 @@ function normalizeChoices(list) {
         // The tab label is drawn by the sidebar, not by the panel's element
         // factory, so the dictionary is loaded up front.
         api('api/settings')
-          .then((payload) => (payload?.settings?.uiLanguage === 'en'
-            ? api('api/locale?lang=en').then((dict) => {
-              setDictionary(dict?.strings ?? null)
-              LANG = 'en'
-            })
-            : null))
+          .then((payload) => {
+            CONFIGURED_RUN_TIMEOUT_MS = Number(payload?.settings?.timeoutMs) || 0
+            return payload?.settings?.uiLanguage === 'en'
+              ? api('api/locale?lang=en').then((dict) => {
+                setDictionary(dict?.strings ?? null)
+                LANG = 'en'
+              })
+              : null
+          })
           .catch(() => { /* the panel will ask again when it opens */ })
         if (ctx.slots) {
           // The left column's global panel list — the same rows 免费搜索, SSH and

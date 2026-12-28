@@ -2,7 +2,7 @@
   "meta": {
     "title": "Analytics",
     "description": "dsh-analytics-pspp: an SPSS-style statistics workbench backed by a bundled GNU PSPP engine — data view, variable view, syntax, output viewer, analysis dialogs, and agent-readable datasets.",
-    "count": 2158
+    "count": 2166
   },
   "strings": {
     " 个个案": " cases",
@@ -2162,6 +2162,14 @@
     "安装或更新都跑这一条；命令里的 web 是默认 profile，如果你的 profile 不叫 web（例如桌面端是 desktop），把它换掉。装完在「设置 → 插件 → dsh-analytics-pspp」关一次再开。": "Use this same command to install or update; the web in it is the default profile — if your profile is not called web (for example the desktop app uses desktop), replace it. After installing, switch dsh-analytics-pspp off and on again in Settings → Plugins.",
     "已运行第 {0} 条建议：{1}": "Ran suggestion {0}: {1}",
     "照这条建议的参数跑一次；参数由宿主按当前数据重算": "Run this suggestion's parameters; the host recomputes them from the current data",
-    "临近点": "Nearby points"
+    "临近点": "Nearby points",
+    "浏览器拒绝了复制": "The browser refused the copy",
+    "已上传但未能打开：{0}": "Uploaded but could not be opened: {0}",
+    "未知错误": "Unknown error",
+    "已上传保存，但未打开标签页：{0}": "Uploaded and saved, but no tab was opened: {0}",
+    "面板已关闭": "the panel was closed",
+    "当前会话已切换": "the session changed",
+    "无法确认当前会话": "Could not confirm the current session",
+    "已跳过 {0}：{1}": "Skipped {0}: {1}"
   }
 }
