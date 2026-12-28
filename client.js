@@ -9988,6 +9988,11 @@ function normalizeChoices(list) {
           h('button', { className: 'ap-tool', onClick: retryLoad }, '重试'))
         : h('div', { className: 'ap-empty', role: 'status' }, '正在加载数据…')
 
+      const inRightbarSurface = (event) => {
+        const root = event.currentTarget
+        return typeof root?.closest === 'function' && root.closest(RIGHTBAR_DROP_SELECTOR) !== null
+      }
+
       return h('div', {
         className: 'ap-root',
         ref: rootRef,
@@ -9998,11 +10003,13 @@ function normalizeChoices(list) {
         'data-dsh-surface': 'panel',
         'data-dsh-part': 'panel',
         onDragEnter: (event) => {
+          if (inRightbarSurface(event)) return
           event.preventDefault()
           event.stopPropagation()
           setDragging(true)
         },
         onDragOver: (event) => {
+          if (inRightbarSurface(event)) return
           event.preventDefault()
           event.stopPropagation()
           if (!dragging) setDragging(true)
@@ -10010,11 +10017,13 @@ function normalizeChoices(list) {
         // dragleave also fires when the pointer crosses into a child node, so
         // only a leave that leaves the panel entirely ends the drop state.
         onDragLeave: (event) => {
+          if (inRightbarSurface(event)) return
           event.stopPropagation()
           const next = event.relatedTarget
           if (!next || !event.currentTarget.contains(next)) setDragging(false)
         },
         onDrop: (event) => {
+          if (inRightbarSurface(event)) return
           event.preventDefault()
           event.stopPropagation()
           setDragging(false)
@@ -12302,6 +12311,12 @@ function normalizeChoices(list) {
 
     function installRightbarDataDrop(sctx, ctx) {
       if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {}
+      const onDragEnter = (event) => {
+        const drop = rightbarDropTarget(event, sctx, ctx)
+        if (!drop) return
+        event.preventDefault()
+        event.stopPropagation()
+      }
       const onDragOver = (event) => {
         const drop = rightbarDropTarget(event, sctx, ctx)
         if (!drop) return
@@ -12323,9 +12338,11 @@ function normalizeChoices(list) {
         if (dataFiles.length < drop.files.length) showDropToast(tr('只支持 .sav / .por / .sys / .dta 数据文件'))
       }
       const capture = true
+      document.addEventListener('dragenter', onDragEnter, capture)
       document.addEventListener('dragover', onDragOver, capture)
       document.addEventListener('drop', onDrop, capture)
       return () => {
+        document.removeEventListener('dragenter', onDragEnter, capture)
         document.removeEventListener('dragover', onDragOver, capture)
         document.removeEventListener('drop', onDrop, capture)
       }

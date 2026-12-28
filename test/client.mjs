@@ -411,6 +411,13 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
   const uploads = []
   const opened = []
   let uploadMode = 'ok'
+  const dropPanelState = {
+    id: 'session-drop', version: '1.2.3',
+    engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: null, items: [], mrSets: [], splitBy: [],
+    history: { undo: 0, redo: 0 }, locale: 'zh',
+    signal: { id: 'session-drop', items: 0 },
+  }
   window.fetch = async (url, options) => {
     const target = String(url)
     if (target.includes('api/upload')) {
@@ -428,7 +435,10 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
         text: async () => JSON.stringify({ ok: true, result: { path: '/work/uploads/1234567890-' + body.name, name: body.name, bytes: 5 } }),
       }
     }
-    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, state: {} }) }
+    if (target.includes('api/heartbeat')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, signal: dropPanelState.signal }) }
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, state: dropPanelState, result: {} }) }
   }
   globalThis.fetch = window.fetch
   dropService.openResource = (address, options) => { opened.push({ address, options }) }
@@ -665,6 +675,45 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     assert.equal(uploads.length, 9, 'an already-prevented drop is left alone')
     assert.equal(opened.length, 7)
     assert.equal(preventedDrop.event.cancelBubble, false, 'an already-prevented drop is not stopped again')
+
+    const mountedHost = window.document.createElement('div')
+    rightbar.appendChild(mountedHost)
+    const mountedRoot = createRoot(mountedHost)
+    await act(async () => {
+      mountedRoot.render(React.createElement(tabDefinition.component, {
+        ...props,
+        ctx,
+        scope: { sessionId: 'session-drop', cwd: '/tmp' },
+        tab: { id: 'analytics', type: 'analytics', title: '统计分析', meta: {} },
+      }))
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    const realPanel = mountedHost.querySelector('.ap-root')
+    assert.ok(realPanel, 'a real analytics panel mounts inside the right bar')
+    const panelInput = window.document.createElement('input')
+    realPanel.appendChild(panelInput)
+    await act(async () => {
+      panelInput.dispatchEvent(dropEvent('dragenter', [makeFile('syntax.sps')]).event)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    assert.equal(realPanel.querySelector('.ap-drop'), null, 'a drag over a skipped child of a right-bar panel does not arm the panel overlay')
+    panelInput.remove()
+    await act(async () => {
+      realPanel.dispatchEvent(dropEvent('dragenter', [makeFile('syntax.sps')]).event)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    assert.equal(realPanel.querySelector('.ap-drop'), null, 'the panel does not show its own drop overlay inside the right bar')
+    const spsDrop = dropEvent('drop', [makeFile('syntax.sps')])
+    await act(async () => {
+      realPanel.dispatchEvent(spsDrop.event)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    assert.equal(spsDrop.event.defaultPrevented, true, 'the right-bar handler still claims the .sps drop')
+    assert.equal(uploads.length, 9, 'an .sps drop in the right bar is not uploaded as a dataset')
+    assert.equal(realPanel.querySelector('.ap-drop'), null, 'the blue drop overlay does not stick after a rejected .sps drop')
+    assert.match(toastText(), /只支持 \.sav \/ \.por \/ \.sys \/ \.dta 数据文件/)
+    await act(async () => { mountedRoot.unmount() })
+    mountedHost.remove()
 
     const openResourceFn = dropService.openResource
     delete dropService.openResource
