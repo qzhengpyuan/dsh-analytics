@@ -528,7 +528,7 @@ await check('分析 → 方法建议…：点「运行」真的跑一条建议�
   const run = page.locator('.ap-ins-table button').filter({ hasText: '运行' }).first()
   await run.waitFor({ timeout: 5000 })
   await run.click()
-  await page.waitForFunction((wanted) => document.querySelectorAll('.ap-item').length > wanted, before, { timeout: 120000 })
+  await page.waitForFunction((wanted) => document.querySelectorAll('.ap-item').length > wanted && !document.querySelector('.ap-modal'), before, { timeout: 120000 })
   assert.equal(await page.locator('.ap-modal').count(), 0, '跑完要关掉建议对话框')
   const toast = await page.locator('.ap-root').innerText()
   assert.match(toast, /已运行第 \d+ 条建议/, '要告诉用户跑了哪条：' + toast.slice(0, 300))
