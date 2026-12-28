@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
-import { compare, createUpdateCheck } from '../lib/update.js'
+import { compare, createUpdateCheck, repoFromPackageJson } from '../lib/update.js'
 
 let checks = 0
 let failures = 0
@@ -46,6 +47,24 @@ await check('a newer tag is reported with its url and notes', async () => {
   assert.match(answer.url, /example\/release/)
   assert.equal(answer.notes, 'notes here')
   assert.equal(asked[0][1], 'dsh-analytics', 'the request identifies itself')
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const repo = /github\.com[/:]([^/]+\/[^/.#]+)/.exec(pkg.repository.url)[1]
+  assert.equal(asked[0][0], `https://api.github.com/repos/${repo}/releases/latest`, 'the releases endpoint comes from package.json repository')
+})
+
+await check('a missing or non-GitHub repository falls back to the default repo', () => {
+  const fallback = 'qzhengpyuan/dsh-analytics'
+  assert.equal(repoFromPackageJson({}), fallback)
+  assert.equal(repoFromPackageJson({ repository: { type: 'git' } }), fallback)
+  assert.equal(repoFromPackageJson({ repository: 'https://gitlab.com/someone/else.git' }), fallback)
+  assert.equal(repoFromPackageJson({ repository: { url: 'https://example.com/foo/bar' } }), fallback)
+  for (const repository of [
+    'https://github.com/qzhengpyuan/dsh-analytics',
+    'https://github.com/qzhengpyuan/dsh-analytics.git',
+    { url: 'git+https://github.com/qzhengpyuan/dsh-analytics.git' },
+    'git+ssh://git@github.com/qzhengpyuan/dsh-analytics.git',
+    'git@github.com:qzhengpyuan/dsh-analytics.git',
+  ]) assert.equal(repoFromPackageJson({ repository }), 'qzhengpyuan/dsh-analytics')
 })
 
 await check('the same version is not newer, and no tag means the current one', async () => {

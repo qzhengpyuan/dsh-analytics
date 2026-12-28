@@ -3250,6 +3250,29 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   })
   assert.match(clientSource, /api\('api\/twostage', \{ sessionId, options: payload \}\)/, 'the dialog posts to api/twostage')
 
+  // 「受引擎限制」里的 CURVEFIT 现在指向插件自算的曲线估计对话框。
+  await act(async () => {
+    analyseButton.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  const curveFitPop = menuHost.querySelector('.ap-menu-pop')
+  const curveFitLimits = [...curveFitPop.querySelectorAll('button')].find((node) => node.textContent.startsWith('受引擎限制的功能'))
+  await act(async () => {
+    curveFitLimits?.dispatchEvent(new window.MouseEvent('mouseenter', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  const curveFitItem = [...(curveFitLimits?.parentElement?.querySelectorAll('.ap-sub-pop button') ?? [])]
+    .find((node) => node.textContent.startsWith('曲线估计（CURVEFIT）'))
+  assert.ok(curveFitItem, 'the engine-limits group lists CURVEFIT')
+  await act(async () => {
+    curveFitItem.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  const curveFitToast = menuHost.querySelector('.ap-toast')?.textContent ?? ''
+  assert.doesNotMatch(curveFitToast, /尚未实现/, 'CURVEFIT is no longer called unimplemented')
+  assert.match(curveFitToast, /11 个模型/, 'the notice says the plugin computes 11 models itself')
+  assert.match(curveFitToast, /分析 → 回归 → 曲线估计/, 'and points at the built-in Curve Estimation dialog')
+
   // 「查找过程」：整条菜单路径可搜，选中即执行。路径是唯一的区分手段，
   // 所以断言里连「分析 → 回归 →」这一段也要对。
   const commands = hooks.flattenCommands([
