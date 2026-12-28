@@ -11,7 +11,8 @@
  * 2026-08-14 创建），换名字只会把文档拆成两份。分发渠道 = GitHub Release 的 .tgz。
  *
  * 仓库已公开（2026-11-18 起），无需 token；有 GITHUB_TOKEN / GH_TOKEN 或
- * ~/.dsh/.credentials.yaml 的 refs.GITHUB_TOKEN 时会带上（匿名限流时更稳，与 fetch-engine.mjs 同源）。
+ * $DSH_HOME/.credentials.yaml（默认 ~/.dsh/.credentials.yaml）的 refs.GITHUB_TOKEN 时会带上
+ * （匿名限流时更稳，与 fetch-engine.mjs 同源）。
  */
 import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -227,7 +228,7 @@ async function main() {
   if (offline) {
     const source = resolve(offline)
     if (!existsSync(source)) throw new Error(`找不到 ${source}`)
-    version = (basename(source).match(/dsh-analytics-pspp-(\d+\.\d+\.\d+)(?:-[a-z0-9-]+)?\.tgz/) ?? [])[1] ?? 'unknown'
+    version = classifyPluginAsset(basename(source))?.version ?? 'unknown'
     console.log(`本地包：${source}（版本 ${version}）`)
     const digest = sha256(readFileSync(source))
     console.log(`sha256：${digest}`)
@@ -236,17 +237,17 @@ async function main() {
   } else {
     const releases = await listReleases()
     const release = pickPluginRelease(releases)
-    if (!release) throw new Error('GitHub 上没有挂着 dsh-analytics-pspp-*.tgz 资产的插件 Release')
+    if (!release) throw new Error('GitHub 上没有挂着插件 tarball（dsh-analytics-pspp-<版本>[-<平台>].tgz 或旧名 dsh-analytics-<版本>[-<平台>].tgz）的 Release')
     version = release.tag_name.replace(/^v/, '')
     console.log(`最新插件发布：${release.tag_name}`)
     // Releases carry one tarball per platform (`-linux-x64`, `-win32-x64`, …) and
-    // the older ones carried a single plain name: take this machine's build when
-    // it is there, and fall back to whatever the release does have.
+    // the older ones carried a single plain name. A missing build for this
+    // machine is refused by pickTarball, which names the alternatives.
     const candidates = release.assets.filter((asset) => {
       const info = classifyPluginAsset(asset.name)
       return info !== null && info.version === version
     })
-    if (candidates.length === 0) throw new Error(`${release.tag_name} 没有挂 dsh-analytics-pspp-${version}*.tgz（资产：${release.assets.map(a => a.name).join(', ') || '无'}）`)
+    if (candidates.length === 0) throw new Error(`${release.tag_name} 没有挂当前版本的插件 tarball（dsh-analytics-pspp-${version}*.tgz 或旧名 dsh-analytics-${version}*.tgz）；实际资产：${release.assets.map(a => a.name).join(', ') || '无'}`)
     const tarball = pickTarball(candidates, process.platform, process.arch)
     const workTgz = join(work, tarball.name)
     const buffer = await download(tarball, workTgz)

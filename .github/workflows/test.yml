@@ -45,6 +45,11 @@ jobs:
       - name: install dev dependencies
         run: npm ci --no-audit --no-fund
 
+      # test/install.mjs runs a real pnpm add/install regression. Do not rely on
+      # the runner image shipping pnpm; install the same major the local runs use.
+      - name: pnpm (for the real pnpm install regression)
+        run: npm install -g pnpm@12.11.2 --no-audit --no-fund
+
       # Everything below is engine-free. Keeping the list explicit (rather than
       # a glob) means a new suite cannot slip in without being noticed, but the
       # omission of eleven of them for two releases is why it is long now.
@@ -357,7 +362,8 @@ jobs:
 
       # smoke is the data round trip (missing values, newline in a string,
       # save/reopen), routes is the whole HTTP surface, tools runs every
-      # `pspp_*` tool. pdf-notes needs poppler's
+      # `pspp_*` tool, weight/poll/redraw/repro cover weighting, polling,
+      # chart redraw and reproducibility packs. pdf-notes needs poppler's
       # pdftotext, which neither the Windows nor the macOS runner ships: it
       # prints its skip line there and exits 0 (installing poppler would only
       # paper over that), and the pdf-notes job above still reads the PDF back.
@@ -370,4 +376,7 @@ jobs:
           node test/flow.mjs
           node test/tools.mjs
           node test/weight.mjs
+          node test/poll.mjs
+          node test/redraw.mjs
+          node test/repro.mjs
           node test/pdf-notes.mjs

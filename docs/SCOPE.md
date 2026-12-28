@@ -7,7 +7,7 @@
 
 - 形态：DSH 插件（bundle `dsh-analytics-pspp`），在侧栏注册一个页签「统计分析」，路由 `/analytics`，数据落在 `~/.dsh/analytics`。
 - 引擎：插件目录内自带预编译 PSPP（`engine/<平台>-<架构>/`，各平台引擎压缩包约 9–23 MB，见 Releases），**不连接系统里另装的 PSPP**，也不需要用户装 PSPP。
-- 安装：`node scripts/install.mjs <profile> --apply`（下 Release 的 `.tgz`、按 `SHA256SUMS` 校验、装进 profile 并把包名加进 `dsh.profile.bundles`）；之后在「设置 → 插件」里关一次再开。
+- 安装：`node scripts/install.mjs <profile> --apply`（下 Release 的 `.tgz`、按 `SHA256SUMS` 校验、装进 profile 并把包名加进 `dsh.profile.bundles`）；Release 当前只挂了 `linux-x64` 平台包，`win32-x64` 用 npm 包（含 `linux-x64`+`win32-x64` 两套引擎）或 portable + `npm run engine:fetch`，其它平台用 portable + `npm run engine:fetch` 或自行构建（细节见 [install.md](install.md)）；之后在「设置 → 插件」里关一次再开。
 - 卸载：从 `dsh.profile.bundles` 移除该包名即可；`~/.dsh/analytics` 里的数据集与复现包要自己删。
 
 ## 2. 面板里能点到的
@@ -47,7 +47,7 @@ npm run e2e     # 真浏览器 10 条（真 Chromium + 真引擎，不进 npm te
 ```
 
 - 纯函数套件（图表模型、Word/Excel XML、字典、统计量、缺失值、聚类、生存、判别…）+ jsdom 面板套件 + **真引擎**套件（smoke/routes/flow/poll/repro 直接跑包内 PSPP）。
-- CI 四条腿：`unit`（ubuntu，纯函数 + jsdom + 打包自检）、`e2e`（ubuntu，真 Chromium 跑 `test/e2e.mjs`，截图留 artifact）、`engine`（ubuntu，真引擎 smoke/routes/flow/tools/weight/pdf-notes + poppler 回读 PDF）、`engine (矩阵)`（ubuntu / windows-latest / macos-15 各一份，下载该平台的引擎产物后跑同一批真引擎套件）。`pdf-notes` 在 Windows 与 macOS 上因为没有 `pdftotext` 会打一行 skip 并 exit 0，由 `engine` 那条腿的 poppler 回读补上。
+- CI 五个 job：`unit`（ubuntu，Node 22/24，纯函数 + jsdom + 打包自检）、`windows-scripts`（windows，install/update/stage 测试 + `pack.mjs` 真实 npm.cmd 烟测）、`e2e`（ubuntu，真 Chromium 跑 `test/e2e.mjs`，截图留 artifact）、`pdf-notes`（ubuntu，真引擎 smoke/routes/flow/tools/weight/poll/redraw/repro + poppler 回读 PDF）、`engine-cross`（矩阵：ubuntu / windows-latest / macos-15 各一份，下载该平台的引擎产物后跑同一批真引擎套件 smoke/routes/flow/tools/weight/poll/redraw/repro/pdf-notes）。`pdf-notes` 在 Windows 与 macOS 上因为没有 `pdftotext` 会打一行 skip 并 exit 0，由 `pdf-notes` job 的 poppler 回读补上。
 - 断言纪律：新增断言必须做过删除式变异验证（把修复删掉要变红）。
 
 ## 6. 数据与隐私

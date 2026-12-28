@@ -64,7 +64,10 @@ export function pickTarball(candidates, platform = process.platform, arch = proc
   const legacy = described.filter(({ info }) => info?.kind === 'legacy')
   if (legacy.length > 0) return legacy[0].asset
   const have = described.map(({ asset, info }) => info?.suffix ?? (info ? '通用' : String(asset?.name ?? '未知'))).join('、')
-  throw new Error(`这个发布没有 ${wanted} 的包，只有 ${have}。引擎是按平台打包的，请在对应平台上安装；如果本机就是这个平台，可以在源码目录里跑 npm run pack 自己打一份（需要 engine/${wanted}）。`)
+  const fallback = wanted === 'linux-x64' || wanted === 'win32-x64'
+    ? `可以装 npm 包 dsh-analytics-pspp（含 linux-x64 与 win32-x64 两套引擎）；或装 portable 包后运行 npm run engine:fetch 取本机引擎；或在本平台源码目录里跑 npm run pack（需要 engine/${wanted}）`
+    : `可以装 portable 包后运行 npm run engine:fetch 取本机引擎（npm 包 dsh-analytics-pspp 只含 linux-x64 与 win32-x64 引擎）；或在本平台源码目录里跑 npm run pack（需要 engine/${wanted}）`
+  throw new Error(`这个发布没有 ${wanted} 的包，只有 ${have}。引擎是按平台打包的：${fallback}。`)
 }
 
 export function nextLink(header) {

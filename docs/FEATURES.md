@@ -19,7 +19,7 @@
 | 界面 | 两个入口，同一个工作台：① **左侧「全局面板」列表里的一行「统计分析」**（0.50.0，和「免费搜索」「SSH」并排，点它就在中间栏打开）② 官方右侧栏（`ctx.sidebarRightTabs`）的 `统计分析` 页签与文件资源页签。SPSS 风格菜单栏 + 工具条 + 四视图 |
 | 计算 | 每次操作生成一段 PSPP 语法，交给引擎跑；输出解析成「表格矩阵 + 图表文件」 |
 | 双入口 | ① 人在面板里点菜单/对话框；② 模型在对话里调 `pspp_*` 工具。**两者共用同一组 `Workspace` 方法**，所以面板里看到的和 agent 算出来的永远是同一份状态 |
-| 数据落点 | `~/.dsh/analytics/<sessionId>/`，工作文件 `work.sav`，每次运行为 `runs/<n>/`（含 `run.sps`、图表 SVG 等） |
+| 数据落点 | 默认 `~/.dsh/analytics/<sessionId>/`（根目录按部署配置 `analytics.dataDir` → 环境变量 `DSH_HOME` → `~/.dsh` 取，实际是其中的 `analytics/`；旧目录 `analytics-pspp` 启动时会改名，改不了则沿用旧路径；`GET api/state` 顶层 `dataDir` 回这个实际根目录），工作文件 `work.sav`，每次运行为 `runs/<n>/`（含 `run.sps`、图表 SVG 等） |
 
 引擎定位顺序：`config.engineDir` → 环境变量 `DSH_ANALYTICS_ENGINE`（旧名仍兼容）→ 包内 `engine/<平台>-<架构>/bin/pspp` → 包内扁平 `engine/` → 系统 `pspp`。状态栏会显示当前用的是「内置 / 系统 / 缺失」以及二进制路径。
 
@@ -52,8 +52,8 @@
 - **多选**：点单元格单选；`Ctrl+点击` 增减单元格；`Shift+点击` 以原锚点拉出矩形；`Ctrl+A` 全选；`Ctrl+C` 把选中区域按制表符分隔复制到剪贴板（可粘进 Excel / 文本）；**`Ctrl+V` 把剪贴板里的制表符/换行块粘到选区左上角**（越界的行列自动忽略，整次粘贴算一步撤销，任何一个单元格类型不对则整块不写入）。网格内关闭了浏览器的原生文字选择（`user-select:none`），所以拖选只看到表格高亮，不会同时出现歪斜的文本高亮；要选文字请用输出区或编辑框。选区的填充会盖住斑马纹（偶数行同样变蓝），当前单元格另有一圈强调色边框。行高随字号自适应，不支持拖动（SPSS 数据视图同样不可拖行高）。
 - **拖入语法文件**：`.sps` 不当数据打开，而是把内容填进**当前文档的语法编辑器并切到「语法」视图**；不新建文档、不动当前数据集（所以紧接着拖入数据文件时，标签页不会张冠李戴）。
 - **语法草稿按文档分开**：每个数据文档各有一份语法草稿（存 localStorage 的 `ap.syntaxByDoc`，键是文档 id），切换标签页时编辑器跟着换；关掉文档时它的草稿一并丢弃。所以一段语法只在它所属的那个数据集上运行。
-- **拖放打开**：把 `.sav/.por/.sys/.csv/.txt/.tsv/.xlsx/.ods/.dta/.sps` 拖到面板上会先上传进工作区（`<sessionId>/uploads/<10 位以上时间戳+3 位序号>-<原文件名>`，同一文件反复拖入不会变成 `名字 (3).sav`）再按正常流程打开；上限 64 MB。显示时一律去掉数字前缀。浏览器只把文件的内容交给页面、不交路径，所以这份是**副本**：host 对副本的 `sourcePath` 直接返回 `null`，界面只能显示「文件名（拖入副本 · 路径未知）」，此时点保存会要求「另存为…」而不是悄悄写回副本。用「文件 → 打开数据…」选择磁盘路径则是就地打开，保存写回原文件。拖放事件在面板内 `stopPropagation`，所以文件不会同时被对话输入框收走；拖到面板外松手时蓝色提示层会立即消失。
-- **拖入右侧栏**：文件拖拽（`dataTransfer.types` 含 `Files`）进入右侧栏容器（`[data-sidebar-right-session]`、`[data-sidebar-right-panel]`、`[data-rightbar-col]`）即被接管：`dragover` 在捕获阶段 `preventDefault` 并设 `dropEffect='copy'`，不再按扩展名预筛；`drop` 一律 `preventDefault` 阻止浏览器打开或导航到被拖文件，只有 `.sav/.por/.sys/.dta`（不区分大小写）逐个经 `api/upload` 上传副本，再以 `dsh-resource://file/session/<会话>/<上传路径>` 走 `openResource()` 打开统计分析页签；上传中、已拖入、上传失败与「只支持 .sav / .por / .sys / .dta 数据文件」提示都用页面右下角 toast，非数据文件不建标签也不上传。容器没有会话属性时用 `sidebarRight.mounted` 的 `getSnapshot()` 取当前会话。监听器挂在 `document` 捕获阶段（卸载时按同一 `capture` 标识移除），所以右侧栏标签栏自己的 `onDragOver/onDrop` 即使 `stopPropagation` 也拦不到；只接管文件拖拽，标签拖拽、文本拖拽等非文件事件完全不动。右侧栏里已打开的统计分析面板（`.ap-root`）同样由它接管开新标签页；左侧独立面板的 `.ap-root` 不在右侧栏容器内，仍走面板自己的拖入导入。排除区域：better-sidebar 文件树 `[data-sidebar-surface="files"]`、宿主内置「文件」面板 `[data-files-page]` / `[data-files-navigator]`、链接 `a`、表单控件与可编辑区（`input`/`textarea`/`select`/非 `contenteditable="false"` 的可编辑节点）；已 `defaultPrevented` 的事件不重复处理。
+- **拖放打开**：把 `.sav/.por/.sys/.csv/.txt/.tsv/.xlsx/.ods/.dta/.sps` 拖到左侧面板上会先上传进工作区（`<sessionId>/uploads/<10 位以上时间戳+3 位序号>-<原文件名>`，同一文件反复拖入不会变成 `名字 (3).sav`）再按正常流程打开；上限 64 MB。显示时一律去掉数字前缀。浏览器只把文件的内容交给页面、不交路径，所以这份是**副本**：host 对副本的 `sourcePath` 直接返回 `null`，界面只能显示「文件名（拖入副本 · 路径未知）」，此时点保存会要求「另存为…」而不是悄悄写回副本。用「文件 → 打开数据…」选择磁盘路径则是就地打开，保存写回原文件。拖放事件在面板内 `stopPropagation`，所以文件不会同时被对话输入框收走；拖到面板外松手时蓝色提示层会立即消失。只接管文件拖拽（`dataTransfer.types` 含 `Files` 或 `application/x-moz-file`，或 `files` 非空），文本/链接等非文件拖拽不 `preventDefault`、不显示提示层。一次拖入多个文件时每个文件得到自己的文档（已有数据时各开新文档/标签），不覆盖前一个；多个 CSV/表格的导入/选表对话框排队逐个处理（取消也会继续下一个）；上传失败不挡住后续文件，成功与失败合并在一条 toast 里。对话框打开时（可见模态）不接管文件拖放，交给宿主模态守卫；隐藏的 keepMounted 对话框不阻止拖放。
+- **拖入右侧栏**：文件拖拽（`dataTransfer.types` 含 `Files`）进入右侧栏容器（`[data-sidebar-right-session]`、`[data-sidebar-right-panel]`、`[data-rightbar-col]`）即被接管：`dragover` 在捕获阶段 `preventDefault` 并设 `dropEffect='copy'`，不再按扩展名预筛；`drop` 一律 `preventDefault` 阻止浏览器打开或导航到被拖文件，只有 `.sav/.por/.sys/.dta`（不区分大小写）逐个经 `api/upload` 上传副本，再以 `dsh-resource://file/session/<会话>/<上传路径>` 走 `openResource()` 打开统计分析页签；**这是有意收窄**：与左侧面板不同，右侧栏只接受这四类，且每个被接受的文件都会打开一个新的统计分析页签（`.sps`/`.csv`/表格等请拖到左侧面板或用「文件 → 打开数据…」）；非数据文件不建标签也不上传。上传中、已拖入、上传失败、已跳过与「只支持 .sav / .por / .sys / .dta 数据文件」提示都用页面右下角 toast：一次拖入合并为一条摘要（成功、失败、跳过文件名都列出），连续两次拖入各自使用独立提示节点与计时器，按实际提示高度向上堆叠不会互相覆盖；空文件拖拽不留下空提示；有可见模态对话框时不接管拖放（交给宿主模态守卫），隐藏的 keepMounted 对话框不阻止拖放。容器没有会话属性时用 `sidebarRight.mounted` 的 `getSnapshot()` 取当前会话；拖入时捕获目标会话与它的 `cwd`，`api/upload` 显式携带该 `cwd`；上传完成前只有当前挂载会话仍等于捕获会话才调用 `openResource()`；会话已切换或无法确认时上传副本保留并提示「已上传保存，但未打开标签页」，插件 effect 卸载时清理全部活动提示节点与计时器（右栏标签关闭不触发该卸载）。监听器挂在 `document` 捕获阶段（卸载时按同一 `capture` 标识移除），所以右侧栏标签栏自己的 `onDragOver/onDrop` 即使 `stopPropagation` 也拦不到；只接管文件拖拽，标签拖拽、文本拖拽等非文件事件完全不动。右侧栏里已打开的统计分析面板（`.ap-root`）同样由它接管开新标签页；左侧独立面板的 `.ap-root` 不在右侧栏容器内，仍走面板自己的拖入导入。排除区域：better-sidebar 文件树 `[data-sidebar-surface="files"]`、宿主内置「文件」面板 `[data-files-page]` / `[data-files-navigator]`、链接 `a`、表单控件与可编辑区（`input`/`textarea`/`select`/非 `contenteditable="false"` 的可编辑节点）；已 `defaultPrevented` 的事件不重复处理。
 - **标签只留一行**：PSPP 的语法一行一条命令，标签里的换行会把字符串截断（`VALUE LABELS: Unterminated string constant`，整个 `.sav` 写不出来）。所以变量标签与值标签在**建库、插入变量、改属性、批量补丁、设值标签、写盘**六处统一走 `lib/dataset.js` 的 `flattenLabel`：`\r \n \t \f \v`、U+2028/U+2029/U+0085 都压成一个空格再 trim，压完为空的整条丢掉（不会发出 `''`）。内存与 `.sav` 因此逐字一致。**已知边界（有意为之）**：打开一个外部生成的 `.sav` 时按磁盘原样读入（`DISPLAY DICTIONARY` 的输出按 CSV 记录切行，标签里的换行不会再劈开记录、也不会多出幻影变量），不就地改写用户数据，等下一次保存才归一；`label: null` 当作没有标签（空串），不再变成字面量 `"null"`。
 - **变量视图**：列 = 名称 / 类型 / 宽度 / 小数 / 标签 / 值 / 缺失 / 列 / 测量 / 对齐 / 角色；单击单元格就地编辑（回车提交并下移、Tab 提交并右移、Esc 取消，输入框把原值显示为占位提示），改名称/类型/宽度/小数/标签/对齐在保存时写回 `.sav`（`FORMATS` + `VARIABLE ALIGNMENT`）。**表头右边界可拖动改列宽**（48–600 px，双击恢复默认），宽度存在 localStorage 的 `ap.varWidths`。
 - **语法视图**：等宽编辑区 + 左侧行号栏，`Ctrl+Enter` 运行；`Tab` 在编辑器内插入两个空格（不跳出编辑器）；「运行并保存数据」用于会产生数据变更的语法。输入时自动补全：**数据集变量（优先级最高）→ 已用到的变量 → PSPP 命令前缀**，最多 8 条；`↑↓` 选择、`Enter`/`Tab` 接受、`Esc` 关闭、`Ctrl+Space` 手动唤出；注释内部不提示。
@@ -78,7 +78,7 @@
 **面板菜单栏 → 设置 → 选项…**（0.52.0 起不再往 DSH 设置页里加「统计分析」一栏：同一组旋钮
 摆两处，用户记不清改的是哪个，面板也没法说清「这是本工作台的设置」）。
 设置菜单另有「反馈…」与「关于本插件…」（见第 8 节）。
-写 `~/.dsh/analytics/settings.json`（宿主半 `lib/settings.js`，`GET/POST api/settings`）：
+写 `<数据目录>/settings.json`（默认 `~/.dsh/analytics/settings.json`，随 `analytics.dataDir` / `DSH_HOME` 变化；宿主半 `lib/settings.js`，`GET/POST api/settings`）：
 
 | 项 | 默认 | 生效时机 |
 | --- | --- | --- |
@@ -232,13 +232,13 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 
 ## 3.3 工作区与多开（能力边界）
 
-- 每个标签页一个独立工作区：`~/.dsh/analytics/<sessionId>/`，正在编辑的数据是 `work.sav`，配套的 `dataset.json` 记住它属于哪个磁盘文件（`sourcePath`）以及是不是拖入的副本（`temporary`）。
+- 每个标签页一个独立工作区：数据目录下的 `<sessionId>/`（默认 `~/.dsh/analytics/<sessionId>/`，数据目录见第 1 节），正在编辑的数据是 `work.sav`，配套的 `dataset.json` 记住它属于哪个磁盘文件（`sourcePath`）以及是不是拖入的副本（`temporary`）。
 - dsh web 重启后，面板会**接着显示原来的数据**（从 `work.sav` 恢复并读回 `dataset.json`），不会把标签页里记录的路径重新打开一遍——对拖入的文件，那条路径只是工作区里的副本。
 - 只有当工作区确实是空的（新标签页）时，标签页才会按它的 `path` 打开文件。
 - **状态栏的文件身份**：打开的文件显示完整路径；拖入的文件只显示文件名并标注 `（拖入副本 · 路径未知）`——浏览器只把字节交给网页，永远拿不到原路径。要写回原文件，用「文件 → 打开数据…」选一次磁盘路径。
 - **工作区恢复规则**：只有 `dataset.json` 里记着真实磁盘文件的工作区才会在下次打开面板时恢复；拖入的副本不恢复（免得凭空冒出一份你没打开过的文件）。
 - **文件对话框**：打开/另存为从**当前会话的工作目录**起步（取自侧边栏的会话服务），不是 dsh 服务进程的 cwd。
-- **缓存目录**：`~/.dsh/analytics/<sessionId>/`（每份数据一份 `work.sav`、输出 `runs/`、拖入副本 `uploads/`）。**目前不会自动清理**：删除 DSH 会话不会删除这里，需要手动删目录。
+- **缓存目录**：数据目录下的 `<sessionId>/`（默认 `~/.dsh/analytics/<sessionId>/`；每份数据一份 `work.sav`、输出 `runs/`、拖入副本 `uploads/`）。**目前不会自动清理**：删除 DSH 会话不会删除这里，需要手动删目录。
 - 关闭一个文件资源页签会调用 `api/close` 释放它自己的 `file-<hash>` 工作区；页面类型的「统计分析」页签关闭时不释放主工作区。
 
 ## 3.4 视图（显示开关，0.33.0）
@@ -458,7 +458,7 @@ SVG 尺寸 560×360，字体 Noto Sans CJK SC，中文标签正常。图表文�
 
 - **运行语法**：跑语法视图里的内容（`Ctrl+Enter` 同效）。
 - **清除输出**：清空输出视图与目录树（不动数据）。
-- **设置 → 反馈…**：打开反馈对话框 —— 「新建 Issue」「查看已有问题」两个 GitHub 链接（新标签页打开）、可复制的诊断信息（版本、引擎版本与来源、系统平台、界面语言、数据目录 `~/.dsh/analytics`）；不会自动上传任何数据，只有点「复制诊断信息」才写入剪贴板。
+- **设置 → 反馈…**：打开反馈对话框 —— 「新建 Issue」「查看已有问题」两个 GitHub 链接（新标签页打开）、可复制的诊断信息（版本、引擎版本与来源、系统平台、界面语言、数据目录取 `GET api/state` 顶层 `dataDir` 的实际根目录，随 `analytics.dataDir` / `DSH_HOME` 变化，缺失时回退 `~/.dsh/analytics`）；不会自动上传任何数据，只有点「复制诊断信息」才写入剪贴板。
 - **设置 → 关于本插件…** / **帮助 → 关于 PSPP 分析**：打开同一个关于对话框 —— 版本、引擎、数据目录、许可证说明；「安装与更新」区给出 npm 安装/更新命令 `dsh plugin --profile web add dsh-analytics-pspp@latest`（带复制；安装或更新都跑这一条，附 profile 名与关开插件提示；从 GitHub 源码安装不带内置引擎，所以不提供）；「链接」区列出插件市场（dshmarket）、GitHub 仓库、npm 包、Releases 与问题反馈；底部「检查更新」复用 `api/update`，结果用 toast 显示。
 
 ---
@@ -482,7 +482,7 @@ SVG 尺寸 560×360，字体 Noto Sans CJK SC，中文标签正常。图表文�
 | `pspp_transform` | 数据变换 | `operation`：compute/recode/sort/aggregate/select/filter/weight/split/rename/delete/sample/count/rank |
 | `pspp_chart` | 出图 | `type`：bar/histogram/scatterplot/boxplot/line/pie/area/ppplot/pareto/control/km；可选 `title`/`xLabel`/`yLabel`/`accent`/`sortCategories` |
 | `pspp_edit_chart` | 改已生成图表的外观（重算并覆盖同一个 `chart.svg`） | `runId`、`title`、`xLabel`、`yLabel`、`accent`（`#rrggbb`）、`sortCategories`（asc/desc/none） |
-| `pspp_save` | 保存 | `path`（缺省覆盖来源） |
+| `pspp_save` | 保存 | `path`（缺省覆盖来源）、`force`（默认 false；数据集被 `maxRows` 截断时默认拒绝保存，传 `force: true` 才只保存已载入的前 `maxRows` 个个案，写回 `work.sav` 时同样受此开关控制） |
 | `pspp_merge` | 合并文件 | `path`、`kind`（add/match）、`by` |
 | `pspp_export_document` | 输出转 PDF/ODT | `path`、`syntax`（可选，只放只读过程） |
 | `pspp_export_office` | 输出转 Word/Excel（`.docx` 带图表，`.xlsx` 每表一页，自洽量写成公式） | `path`、`scope`（`last` 只导最新一批条目）、`formulas`（默认 true，false 只写数值）、`dataSheet`（默认 false，true 附加隐藏的原始个案页） |
@@ -527,14 +527,14 @@ SVG 尺寸 560×360，字体 Noto Sans CJK SC，中文标签正常。图表文�
 | `GET api/heartbeat` | 只回轮询签名（几百字节，面板每 3 秒拉这个） |
 | `GET api/settings` | 设置页读：当前值、默认值、文件路径、`problems`（坏掉被忽略的字段）、`deploymentOnly.registerTools` |
 | `POST api/settings` | 保存设置补丁（`{patch:{…}}` 或裸对象）；校验失败回 400 并说明哪一项、允许范围 |
-| `GET api/state` | 数据集形状 + 输出条目 + 当前签名（心跳说变了才拉） |
+| `GET api/state` | 数据集形状 + 输出条目 + 当前签名（心跳说变了才拉）；响应顶层另有 `dataDir` = 本工作区的实际数据根目录（随 `analytics.dataDir` 配置 / `DSH_HOME` / 默认 `~/.dsh`，即其中的 `analytics/`，改名失败时可能是旧的 `analytics-pspp/`） |
 | `POST api/open` / `api/new` / `api/close` / `api/clear` | 打开 / 新建 / 关闭数据集 / 清输出 |
 | `POST api/paste` | `{cells:[{row,variable,value}]}` 批量写单元格（先整体校验，再一次写入，一步撤销） |
 | `POST api/output` | `{action:"remove", id}` 删掉一项输出；缺 `action` 时等同清空，返回新 `state` |
 | `GET api/rows` | 分页取个案 |
 | `POST api/run` | 跑语法（可选 persist） |
 | `POST api/chart` | 生成图表 |
-| `POST api/save` / `api/export` / `api/exportDoc` | 保存与三种导出 |
+| `POST api/save` / `api/export` / `api/exportDoc` | 保存与三种导出；`api/save` 在数据集被 `maxRows` 截断时需带 `force: true` 才只保存已载入个案（同 `pspp_save`） |
 | `POST api/cell` / `api/case` / `api/variable` | 单元格、个案、变量（含标签/缺失/测量）编辑 |
 | `POST api/sort` / `api/flip` / `api/merge` | 排序、转置、合并 |
 | `POST api/history` | 撤销 / 重做（`{action: 'undo' | 'redo'}`） |
@@ -577,7 +577,7 @@ CSV 导入规则：自动识别表头；列名里非法字符替换成 `_`、数
 - 平台：仓库随包 **Linux x86-64**，在原地（AlmaLinux 8, glibc 2.28）编译，所以依赖 **glibc ≥ 2.28**：RHEL/Alma/Rocky 8+、Ubuntu 18.10+/20.04+、Debian 10+、openSUSE Leap 15+ 都能跑（旧的 Fedora 44 产物要 2.43，已弃用）。
 - `lib/engine.js` 按平台选目录、按平台设动态库变量（Linux `LD_LIBRARY_PATH`、macOS `DYLD_LIBRARY_PATH`、Windows `PATH`）；找不到本平台引擎时 `pspp_status` 会给出 `hint`，按提示跑 `npm run engine:fetch` 即可从 Release 取回。
 - **五个平台的引擎由 CI 产出**（`.github/workflows/build-engine.yml`，标签 `engine-v*`）：`engine-linux-x64`（10.2 MB）、`engine-linux-arm64`（9.7 MB）、`engine-darwin-arm64`（8.6 MB）、`engine-darwin-x64`（8.9 MB）、`engine-win32-x64`（23.3 MB），已发布在 Release `engine-v1`（体积为历史 CI 实测）。`engine/` 不入 Git；本地工作区可以同时放多个平台目录，`npm run pack` **只把当前平台打进包**，其余平台用 `npm run engine:fetch` 下载。
-- 插件自身的 CI 是 `.github/workflows/test.yml`（Node 22/24 跑 `node --check` + 纯函数测试；需要引擎的 `smoke`/`routes`/`flow`/`tools`/`weight`/`poll`/`redraw`/`repro` 在 Linux 与 win32-x64/darwin-arm64 三平台各跑一遍；`pdf-notes` 由单独的 ubuntu job 带 poppler 跑；`doctor`/`verify:pack` 只在 Node 24 腿跑）；**改插件 JS 不触发引擎重编**，引擎只在换 PSPP 版本/依赖基线/新平台时重编。
+- 插件自身的 CI 是 `.github/workflows/test.yml`，共五个 job：`unit`（ubuntu，Node 22/24 跑 `node --check` + 纯函数测试 + `doctor`/`verify:pack` 仅在 Node 24 腿）、`windows-scripts`（windows，install/update/stage 测试 + `pack.mjs` 真实 npm.cmd 烟测）、`e2e`（ubuntu，真 Chromium）、`pdf-notes`（ubuntu，需要引擎的 `smoke`/`routes`/`flow`/`tools`/`weight`/`poll`/`redraw`/`repro` + 带 poppler 的 `pdf-notes` PDF 回读）、`engine-cross`（矩阵：ubuntu / windows-latest / macos-15 三平台各跑一遍同一批引擎套件，其中 `pdf-notes` 在 Windows/macOS 没有 `pdftotext` 时打 skip）。**改插件 JS 不触发引擎重编**，引擎只在换 PSPP 版本/依赖基线/新平台时重编。
 - 运行时 npm **零依赖**，无 peerDependencies；右侧栏用 DSH 0.2.2-rc.1 起内置的官方接口，`dsh-better-sidebar` 已移除。
 
 ---
@@ -629,7 +629,7 @@ PSPP 的变量名只能用 ASCII、最长 64 字符且不能重复，而电子�
 从 0.24.0 / 0.24.1 开始，面板与工具共用同一套口径，几点值得记住：
 
 - **运行分析期间不能改数据**：`runSyntax()` 或打开数据文件时，任何编辑（改单元格、插个案、排序、加变量…）都会直接报错「正在运行分析或载入数据，现在不能改」。这是刻意的——以前这些改动会被工作文件的读回覆盖，静默丢失。
-- **数据被截断时不能保存**：超过 20 万个案时面板只载入前 20 万，此时保存（含任何编辑触发的写回）会拒绝并说明怎么保住全部数据。
+- **数据被截断时默认不能保存**：超过 `maxRows`（默认 20 万）时面板只载入前 `maxRows` 个个案，此时保存（含任何编辑触发的写回）会拒绝并说明怎么保住全部数据（如导出 CSV 或直接在引擎里跑语法）；确实只要已载入的这些个案时，工具传 `force: true` 或 `POST api/save` 带 `force: true` 才放行。
 - **关闭有未保存改动的数据集会先问**。
 - **面板只在可见时接管 Ctrl+F / Ctrl+Z**，焦点在可编辑区域时不拦截。
 - **文件浏览器只列允许的根目录**（家目录、当前工作目录、`/tmp`、`/mnt`、`/media`、`/data`，可用配置项 `listRoots` 覆盖）；要打开别处的文件，直接在路径框里输入完整路径。

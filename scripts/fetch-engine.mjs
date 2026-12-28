@@ -13,8 +13,9 @@
  *   node scripts/fetch-engine.mjs --tag engine-v1 --force
  *
  * The repository is public, so anonymous downloads work; when `GITHUB_TOKEN` /
- * `GH_TOKEN` or `refs.GITHUB_TOKEN` in `~/.dsh/.credentials.yaml` is present the
- * script sends it to avoid the anonymous rate limit.
+ * `GH_TOKEN` or `refs.GITHUB_TOKEN` in `$DSH_HOME/.credentials.yaml` (default
+ * `~/.dsh/.credentials.yaml`) is present the script sends it to avoid the
+ * anonymous rate limit.
  *
  * Options:
  *   --platform <name>  directory name to install (default: this machine's)

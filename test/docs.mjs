@@ -20,6 +20,22 @@ const check = (name, body) => {
 const DOCS = ['README.md', 'docs/FEATURES.md', 'docs/SCOPE.md', 'docs/install.md', 'docs/ui-spss.md']
 const read = (name) => readFileSync(join(root, name), 'utf8')
 
+function jobBlock(text, name) {
+  const lines = text.split('\n')
+  const start = lines.findIndex((line) => new RegExp(`^  ${name}:\\s*$`).test(line))
+  assert.ok(start >= 0, `job ${name} not found in .github/workflows/test.yml`)
+  const block = []
+  for (let index = start + 1; index < lines.length; index += 1) {
+    if (/^  [A-Za-z0-9_-]+:\s*$/.test(lines[index]) || /^\S/.test(lines[index])) break
+    block.push(lines[index])
+  }
+  return block.join('\n')
+}
+
+function suiteCommands(block) {
+  return new Set([...block.matchAll(/\bnode\s+test\/([A-Za-z0-9._-]+\.mjs)\b/g)].map((match) => match[1]))
+}
+
 // 文档反复出现的漂移是「版本戳过期」与「链接指到不存在的文件」两类：前者
 // 复验已经抓到过三次（1283/571/1292 那组数字），后者只会在别人点开时才发现。
 check('every relative link in the shipped docs points at a file that exists', () => {
@@ -76,6 +92,38 @@ check('every test suite is registered in npm test and the CI workflow', () => {
   assert.ok(packageTest.has('e2e.mjs') === false, 'e2e.mjs runs through npm run e2e, not scripts.test')
   assert.ok(String(pkg.scripts.e2e ?? '').includes('test/e2e.mjs'), 'npm run e2e must invoke test/e2e.mjs')
   assert.ok(workflow.has('e2e.mjs'), 'test/e2e.mjs must run in .github/workflows/test.yml')
+})
+
+check('engine-cross and pdf-notes jobs each run every engine-only suite', () => {
+  const workflowText = read('.github/workflows/test.yml')
+  const engineOnly = ['smoke.mjs', 'routes.mjs', 'flow.mjs', 'tools.mjs', 'weight.mjs', 'poll.mjs', 'redraw.mjs', 'repro.mjs', 'pdf-notes.mjs']
+  for (const job of ['engine-cross', 'pdf-notes']) {
+    const commands = suiteCommands(jobBlock(workflowText, job))
+    const missing = engineOnly.filter((name) => !commands.has(name))
+    assert.deepEqual(missing, [], `${job} does not run: ${missing.join(', ')}`)
+  }
+})
+
+check('install docs describe the real Release and npm contents, not the old same-bytes story', () => {
+  for (const name of ['README.md', 'docs/install.md']) {
+    const text = read(name)
+    assert.ok(!text.includes('与 Release 的平台包同字节'), `${name} still claims npm and Release tarballs are byte-identical`)
+    assert.ok(!text.includes('是同一个文件'), `${name} still claims npm and Release tarballs are the same file`)
+    assert.ok(!text.includes('每个版本都按平台挂'), `${name} still promises a release tarball for every platform`)
+    assert.match(text, /只挂|只发布/, `${name} must state that the current Release only carries linux-x64`)
+    assert.match(text, /两套引擎/, `${name} must state that the npm package carries both linux-x64 and win32-x64 engines`)
+    assert.match(text, /engine:fetch/, `${name} must name the engine:fetch fallback for platforms without a release tarball`)
+  }
+})
+
+check('CI docs name all five test.yml jobs', () => {
+  for (const name of ['docs/SCOPE.md', 'docs/FEATURES.md']) {
+    const text = read(name)
+    assert.ok(!text.includes('CI 四条腿'), `${name} still says four CI legs`)
+    for (const job of ['unit', 'windows-scripts', 'e2e', 'pdf-notes', 'engine-cross']) {
+      assert.ok(text.includes(`\`${job}\``), `${name} does not name CI job ${job}`)
+    }
+  }
 })
 
 check('the English dictionary count matches its strings', () => {
