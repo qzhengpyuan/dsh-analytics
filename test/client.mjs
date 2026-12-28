@@ -399,10 +399,9 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
 }
 
 // A browser drop of a data file anywhere in the right sidebar opens an analytics
-// tab: the host has no OS-file-drop-to-tab path, and the panel's own onDrop only
-// covers an open .ap-root panel. File drags are claimed in the capture phase so
-// the tab bar's own onDragOver/onDrop (preventDefault + stopPropagation) cannot
-// swallow a drop aimed at the right sidebar.
+// tab, including over an open right-bar panel: the host has no OS-file-drop-to-tab
+// path, so file drags are claimed in the capture phase before the panel's own
+// onDrop, and the tab bar's onDragOver/onDrop cannot swallow it.
 {
   const dropService = ctx.get('sidebarRight')
   const savedWindowFetch = window.fetch
@@ -482,6 +481,11 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
   rightbar.append(anchor, input, editable, filesPage, filesNavigator, sidebarFiles)
 
   const outside = window.document.createElement('div')
+  const outsidePanel = window.document.createElement('div')
+  outsidePanel.className = 'ap-root'
+  const outsidePanelInner = window.document.createElement('div')
+  outsidePanel.appendChild(outsidePanelInner)
+  outside.appendChild(outsidePanel)
   window.document.body.append(rightbar, panelOnly, colOnly, outside)
 
   const makeFile = (name, text = 'hello') => ({
@@ -564,11 +568,19 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     assert.equal(outsideOver.event.defaultPrevented, false)
     assert.equal(outsideOver.transfer.dropEffect, 'none')
 
+    const leftPanelDrop = dropEvent('drop', [makeFile('left-panel.sav')])
+    outsidePanelInner.dispatchEvent(leftPanelDrop.event)
+    await flush()
+    assert.equal(leftPanelDrop.event.defaultPrevented, false, 'a left standalone .ap-root panel keeps its own onDrop')
+    assert.equal(uploads.length, 1)
+
     const panelDrop = dropEvent('drop', [makeFile('panel.sav')])
     apInner.dispatchEvent(panelDrop.event)
     await flush()
-    assert.equal(panelDrop.event.defaultPrevented, false, 'the open panel keeps its own onDrop')
-    assert.equal(uploads.length, 1)
+    assert.equal(panelDrop.event.defaultPrevented, true, 'a right-bar panel drop is claimed to open a new tab')
+    assert.equal(uploads.length, 2, 'the drop uploads once')
+    assert.equal(uploads[1].sessionId, 'session-drop')
+    assert.equal(opened.length, 2, 'the open right-bar panel gets a new analytics tab')
 
     for (const [label, element] of [
       ['anchor', anchor],
@@ -585,33 +597,33 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
       element.dispatchEvent(skipDrop.event)
       await flush()
       assert.equal(skipDrop.event.defaultPrevented, false, label + ' inside the right bar is skipped on drop')
-      assert.equal(uploads.length, 1, label + ' drop does not upload')
-      assert.equal(opened.length, 1, label + ' drop opens no tab')
+      assert.equal(uploads.length, 2, label + ' drop does not upload')
+      assert.equal(opened.length, 2, label + ' drop opens no tab')
     }
 
     const upperDrop = dropEvent('drop', [makeFile('DATA.SAV')])
     zone.dispatchEvent(upperDrop.event)
     await flush()
     assert.equal(upperDrop.event.defaultPrevented, true)
-    assert.equal(uploads.length, 2, 'an upper-case .SAV is accepted')
-    assert.equal(opened.length, 2, 'an upper-case .SAV opens a tab')
+    assert.equal(uploads.length, 3, 'an upper-case .SAV is accepted')
+    assert.equal(opened.length, 3, 'an upper-case .SAV opens a tab')
 
     const multiDrop = dropEvent('drop', [makeFile('a.sav'), makeFile('b.por')])
     zone.dispatchEvent(multiDrop.event)
     await flush()
     assert.equal(multiDrop.event.defaultPrevented, true)
-    assert.equal(uploads.length, 4, 'every data file in a multi-file drop is uploaded')
-    assert.deepEqual(uploads.slice(2).map((item) => item.name), ['a.sav', 'b.por'], 'files are uploaded in order')
-    assert.equal(opened.length, 4, 'every uploaded data file opens a tab')
-    assert.deepEqual(opened.slice(2).map((item) => item.options?.params?.title), ['a.sav', 'b.por'])
+    assert.equal(uploads.length, 5, 'every data file in a multi-file drop is uploaded')
+    assert.deepEqual(uploads.slice(3).map((item) => item.name), ['a.sav', 'b.por'], 'files are uploaded in order')
+    assert.equal(opened.length, 5, 'every uploaded data file opens a tab')
+    assert.deepEqual(opened.slice(3).map((item) => item.options?.params?.title), ['a.sav', 'b.por'])
 
     uploadMode = 'no-path'
     const noPathDrop = dropEvent('drop', [makeFile('nopath.sav')])
     zone.dispatchEvent(noPathDrop.event)
     await flush()
     assert.equal(noPathDrop.event.defaultPrevented, true)
-    assert.equal(uploads.length, 5, 'the upload was attempted')
-    assert.equal(opened.length, 4, 'an upload without a path opens no tab')
+    assert.equal(uploads.length, 6, 'the upload was attempted')
+    assert.equal(opened.length, 5, 'an upload without a path opens no tab')
     assert.match(toastText(), /上传失败：上传没有返回文件路径/, 'a missing upload path shows a failure notice')
 
     uploadMode = 'error'
@@ -619,8 +631,8 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     zone.dispatchEvent(failedDrop.event)
     await flush()
     assert.equal(failedDrop.event.defaultPrevented, true)
-    assert.equal(uploads.length, 6)
-    assert.equal(opened.length, 4, 'a failed upload opens no tab')
+    assert.equal(uploads.length, 7)
+    assert.equal(opened.length, 5, 'a failed upload opens no tab')
     assert.match(toastText(), /上传失败：磁盘已满/, 'an upload error shows the host message')
     uploadMode = 'ok'
 
@@ -631,9 +643,9 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     panelZone.dispatchEvent(panelContainerDrop.event)
     await flush()
     assert.equal(panelContainerDrop.event.defaultPrevented, true)
-    assert.equal(uploads.length, 7)
-    assert.equal(uploads[6].sessionId, 'session-mounted', 'the mounted SnapshotStore supplies the session when the container has none')
-    assert.equal(opened.length, 5)
+    assert.equal(uploads.length, 8)
+    assert.equal(uploads[7].sessionId, 'session-mounted', 'the mounted SnapshotStore supplies the session when the container has none')
+    assert.equal(opened.length, 6)
 
     const colOver = dropEvent('dragover', [])
     colZone.dispatchEvent(colOver.event)
@@ -642,16 +654,16 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     colZone.dispatchEvent(colDrop.event)
     await flush()
     assert.equal(colDrop.event.defaultPrevented, true)
-    assert.equal(uploads.length, 8)
-    assert.equal(uploads[7].sessionId, 'session-mounted', 'the mounted fallback also serves data-rightbar-col')
-    assert.equal(opened.length, 6)
+    assert.equal(uploads.length, 9)
+    assert.equal(uploads[8].sessionId, 'session-mounted', 'the mounted fallback also serves data-rightbar-col')
+    assert.equal(opened.length, 7)
 
     const preventedDrop = dropEvent('drop', [makeFile('blocked.sav')])
     preventedDrop.event.preventDefault()
     zone.dispatchEvent(preventedDrop.event)
     await flush()
-    assert.equal(uploads.length, 8, 'an already-prevented drop is left alone')
-    assert.equal(opened.length, 6)
+    assert.equal(uploads.length, 9, 'an already-prevented drop is left alone')
+    assert.equal(opened.length, 7)
     assert.equal(preventedDrop.event.cancelBubble, false, 'an already-prevented drop is not stopped again')
 
     const openResourceFn = dropService.openResource
@@ -660,7 +672,7 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     zone.dispatchEvent(noServiceDrop.event)
     await flush()
     assert.equal(noServiceDrop.event.defaultPrevented, false, 'without sidebarRight the drop is not claimed')
-    assert.equal(uploads.length, 8)
+    assert.equal(uploads.length, 9)
     dropService.openResource = openResourceFn
 
     assert.ok(ctx.__testEffects.length >= 1, 'the drop listeners are installed through an effect')
@@ -672,8 +684,8 @@ assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D
     zone.dispatchEvent(disposedDrop.event)
     await flush()
     assert.equal(disposedDrop.event.defaultPrevented, false, 'dispose removes the capture drop listener')
-    assert.equal(uploads.length, 8, 'a drop after dispose is not uploaded')
-    assert.equal(opened.length, 6)
+    assert.equal(uploads.length, 9, 'a drop after dispose is not uploaded')
+    assert.equal(opened.length, 7)
   } finally {
     if (savedOpenResource === undefined) delete dropService.openResource
     else dropService.openResource = savedOpenResource

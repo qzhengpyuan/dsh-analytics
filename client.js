@@ -12191,7 +12191,7 @@ function normalizeChoices(list) {
     }
 
     const RIGHTBAR_DROP_SELECTOR = '[data-sidebar-right-session], [data-sidebar-right-panel], [data-rightbar-col]'
-    const RIGHTBAR_DROP_SKIP = '.ap-root, [data-sidebar-surface="files"], [data-files-page], [data-files-navigator], a, input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+    const RIGHTBAR_DROP_SKIP = '[data-sidebar-surface="files"], [data-files-page], [data-files-navigator], a, input, textarea, select, [contenteditable]:not([contenteditable="false"])'
     let dropToastTimer = 0
 
     function isDataFileName(name) {

@@ -8,7 +8,7 @@
  * failure points straight at lib/paths.js.
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -108,6 +108,33 @@ async function main() {
   await check('allowedDirs cannot buy access to a credential directory', () => {
     assert.throws(() => normalizeAllowedDirs([join(home, '.ssh')], home), /不能把/)
     assert.throws(() => normalizeAllowedDirs([join(home, '.dsh', 'analytics')], home), /不能把/)
+  })
+
+  await check('the plugin data root is exempt for internal callers without widening settings', () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), 'aps-exempt-'))
+    try {
+      const analytics = join(fakeHome, '.dsh', 'analytics')
+      const uploads = join(analytics, 'session-1', 'uploads')
+      mkdirSync(uploads, { recursive: true })
+      const uploaded = join(uploads, '1-a.sav')
+      writeFileSync(uploaded, 'x')
+      assert.equal(checkPath(uploaded, { home: fakeHome, cwd, exemptRoots: [analytics] }), uploaded)
+      assert.throws(() => checkPath(join(fakeHome, '.dsh', '.credentials.yaml'), { home: fakeHome, cwd, exemptRoots: [analytics] }), /不读写这个目录/)
+      assert.throws(() => checkPath(join(fakeHome, '.dsh', 'other', 'x'), { home: fakeHome, cwd, exemptRoots: [analytics] }), /不读写这个目录/)
+      const credentials = join(fakeHome, '.dsh', '.credentials.yaml')
+      writeFileSync(credentials, 'secret')
+      const leak = join(uploads, 'leak.sav')
+      symlinkSync(credentials, leak)
+      assert.throws(() => checkPath(leak, { home: fakeHome, cwd, exemptRoots: [analytics] }), /不读写这个目录/, 'a symlink from the data root into credentials is still refused')
+      const allowedFile = join(fakeHome, 'data.csv')
+      writeFileSync(allowedFile, 'a')
+      const goodLink = join(uploads, 'good.sav')
+      symlinkSync(allowedFile, goodLink)
+      assert.equal(checkPath(goodLink, { home: fakeHome, cwd, exemptRoots: [analytics] }), goodLink)
+      assert.throws(() => normalizeAllowedDirs([analytics], fakeHome), /不能把/, 'settings still cannot whitelist the data root')
+    } finally {
+      rmSync(fakeHome, { recursive: true, force: true })
+    }
   })
 
   await check('allowedDirs accepts lines or an array, and rejects relative entries', () => {

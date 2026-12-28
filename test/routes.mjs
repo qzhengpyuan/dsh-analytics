@@ -1,11 +1,11 @@
 // Exercises the HTTP handler without the host's browser-auth fence.
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { WorkspaceRegistry } from '../lib/workspace.js'
+import { Workspace, WorkspaceRegistry } from '../lib/workspace.js'
 import { resolveEngine } from '../lib/engine.js'
 import { createHandler, isPublicRequest } from '../lib/routes.js'
 import { SettingsStore } from '../lib/settings.js'
@@ -993,6 +993,39 @@ r = await call('GET', `${base}/api/dir?sessionId=${sid}&path=${encodeURIComponen
 console.log('api/dir refuses the credential directory', r.code, r.code === 400 && /不读写这个目录/.test(String(r.json().error)))
 r = await call('GET', `${base}/api/dir?sessionId=${sid}&path=${encodeURIComponent(home)}`)
 console.log('api/dir still lists an allowed directory', r.code, r.code === 200)
+
+{
+  const exemptHome = await mkdtemp(join(tmpdir(), 'ap-exempt-home-'))
+  const exemptRoot = join(exemptHome, '.dsh', 'analytics')
+  const uploads = join(exemptRoot, 'session-1', 'uploads')
+  const uploaded = join(uploads, '1-drop.sav')
+  await mkdir(uploads, { recursive: true })
+  await writeFile(uploaded, 'x')
+  const savedHome = process.env.HOME
+  const savedUserProfile = process.env.USERPROFILE
+  process.env.HOME = exemptHome
+  process.env.USERPROFILE = exemptHome
+  try {
+    const ws = new Workspace({ id: 'session-1', root: exemptRoot, engine: resolveEngine({}), config: {} })
+    assert.equal(ws.resolvePath(uploaded), uploaded, 'a workspace can open its own upload under the plugin data root')
+    const exemptRegistry = new WorkspaceRegistry({ root: exemptRoot, config: {}, engine: resolveEngine({}), settingsStore })
+    const exemptHandler = createHandler({ registry: exemptRegistry, connection: admitOwner(), config: {}, settings: settingsStore })
+    const listUploads = new Res()
+    await exemptHandler({ method: 'GET', url: `${base}/api/dir?path=${encodeURIComponent(uploads)}`, headers: { host: '127.0.0.1:3080' } }, listUploads)
+    assert.equal(listUploads.code, 200, listUploads.text)
+    assert.ok(JSON.parse(listUploads.text).entries.some((entry) => entry.name === '1-drop.sav'), 'api/dir lists the plugin data root')
+    const secret = new Res()
+    await exemptHandler({ method: 'GET', url: `${base}/api/dir?path=${encodeURIComponent(join(exemptHome, '.dsh', '.credentials.yaml'))}`, headers: { host: '127.0.0.1:3080' } }, secret)
+    assert.equal(secret.code, 400, 'the exemption does not touch sibling credentials')
+    console.log('ok   workspace and api/dir allow the plugin data root but not sibling credentials')
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME
+    else process.env.HOME = savedHome
+    if (savedUserProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = savedUserProfile
+    await rm(exemptHome, { recursive: true, force: true })
+  }
+}
 
 // Settings: a file the panel can read and write, with `registerTools` marked as
 // the one knob that stays in the profile patch.
