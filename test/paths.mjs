@@ -337,18 +337,39 @@ async function main() {
       assert.doesNotThrow(() => assertSyntaxPaths('SET JOURNAL NONE.', opts), 'SET JOURNAL NONE is accepted')
       assert.doesNotThrow(() => assertSyntaxPaths('SET /JOURNAL=NONE.', opts), 'SET JOURNAL NONE with = is accepted')
       assert.doesNotThrow(() => assertSyntaxPaths('SET PRINTBACK=OFF JOURNAL NONE.', opts), 'SET JOURNAL NONE after options is accepted')
+      assert.doesNotThrow(() => assertSyntaxPaths('SET JOURNAL NONE /PRINTBACK=OFF.', opts), 'SET JOURNAL NONE followed by a slash option is accepted')
+      assert.doesNotThrow(() => assertSyntaxPaths('SET JOURNAL NONE /PRINTBACK OFF.', opts), 'SET JOURNAL NONE followed by a slash option without = is accepted')
       for (const syntax of [
         `SET PRINTBACK=OFF JOURNAL ON foo.`,
         `SET JOURNAL ON foo.`,
         `SET /PRINTBACK=OFF JOURNAL OFF foo.`,
         `SET JOURNAL ON C:\\temp\\evil.log.`,
+        `SET PRINTBACK=OFF JOURNAL NONE ON '${join(fakeHome, '.dsh', 'none-on.log')}'.`,
+        `SET JOURNAL NONE YES '${join(fakeHome, '.dsh', 'none-yes.log')}'.`,
+        `SET /JOURNAL NONE ON '${join(fakeHome, '.dsh', 'slash-none-on.log')}'.`,
+        `SET JOURNAL=NONE ON '${join(fakeHome, '.dsh', 'eq-none-on.log')}'.`,
+        `SET JOUR NONE ON '${join(fakeHome, '.dsh', 'abbr-none-on.log')}'.`,
+        `SET JOURNAL NONE OFF '${join(fakeHome, '.dsh', 'none-off.log')}'.`,
+        `SET JOURNAL NONE NO '${join(fakeHome, '.dsh', 'none-no.log')}'.`,
+        `SET JOURNAL NONE '${join(fakeHome, '.dsh', 'none-string.log')}'.`,
+        `SET JOURNAL ON '${join(cwd, 'ok.log')}' ON '${join(fakeHome, '.dsh', 'trailing-on.log')}'.`,
+        `SET JOURNAL ON '${join(cwd, 'ok.log')}' '${join(fakeHome, '.dsh', 'trailing-string.log')}'.`,
+        `SET TLOOK=NONE ON '${join(fakeHome, '.dsh', 'tlook-none-on.xml')}'.`,
+        `SET JOURNAL NONE /TLOOK '${join(fakeHome, '.dsh', 'none-slash-tlook.xml')}'.`,
+        `SET JOURNAL NONE /JOURNAL ON '${join(fakeHome, '.dsh', 'none-slash-journal.log')}'.`,
+        `SET JOURNAL NONE /PRINTBACK=OFF ON '${join(fakeHome, '.dsh', 'none-option-on.log')}'.`,
       ]) {
         assert.throws(
           () => assertSyntaxPaths(syntax, opts),
-          /SET JOURNAL/,
-          `unquoted SET JOURNAL ON/OFF path is rejected: ${syntax}`,
+          /不读写这个目录|SET JOURNAL|SET 选项无法解析|无法解析/,
+          `unquoted SET JOURNAL ON/OFF path or trailing path is rejected: ${syntax}`,
         )
       }
+      assert.throws(
+        () => assertSyntaxPaths(`SET JOURNAL NONE ON '${join(cwd, 'ok.log')}'.`, opts),
+        /SET 选项无法解析/,
+        'SET JOURNAL NONE ON is rejected even with an allowed path',
+      )
       assert.throws(() => assertSyntaxPaths(`FILE HANDLE h /NAME='${join(cwd, 'ok.csv')}'.\nCLOSE FILE HANDLE h.\nGET DATA /FILE=h.`, opts), /没有定义成允许的路径/, 'a closed handle is no longer usable')
       assert.doesNotThrow(
         () => assertSyntaxPaths(`FILE HANDLE h /NAME='${join(cwd, 'ok.csv')}'.\nCLOSE FILE HANDLE h.\nFILE HANDLE h /NAME='${join(cwd, 'ok2.csv')}'.\nGET DATA /FILE=h.`, opts),
