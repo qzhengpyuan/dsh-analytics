@@ -289,6 +289,32 @@ async function main() {
       assert.throws(() => assertSyntaxPaths(`CD '${join(cwd, 'ok')}'.\nGET DATA /FILE='${allowedFile}'.`, opts), /不能使用 CD/)
       assert.doesNotThrow(() => assertSyntaxPaths(`GET DATA /TYPE=TXT /FILE='${allowedFile}' /DELIMITERS=',' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=a A10.`, opts))
       assert.doesNotThrow(() => assertSyntaxPaths(`SAVE OUTFILE='${join(cwd, 'out.sav')}'.`, opts))
+      const rawHiddenDir = join(cwd, '.raw-hidden')
+      mkdirSync(rawHiddenDir, { recursive: true })
+      const rawHiddenLink = join(rawHiddenDir, 'link.csv')
+      writeFileSync(allowedFile, 'a\n1\n')
+      symlinkSync(allowedFile, rawHiddenLink, 'file')
+      try {
+        assert.throws(
+          () => assertSyntaxPaths(`GET DATA /TYPE=TXT /FILE='${rawHiddenLink}' /DELIMITERS=',' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=a A10.`, opts),
+          /隐藏/,
+          'a visible symlink target cannot launder a hidden raw path segment',
+        )
+        const visibleLink = join(cwd, 'visible-link.csv')
+        symlinkSync(allowedFile, visibleLink, 'file')
+        try {
+          assert.doesNotThrow(
+            () => assertSyntaxPaths(`GET DATA /TYPE=TXT /FILE='${visibleLink}' /DELIMITERS=',' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=a A10.`, opts),
+            'a visible symlink to a visible allowed file stays accepted',
+          )
+        } finally {
+          rmSync(visibleLink, { force: true })
+        }
+      } finally {
+        rmSync(rawHiddenLink, { force: true })
+        rmSync(rawHiddenDir, { recursive: true, force: true })
+        rmSync(allowedFile, { force: true })
+      }
       assert.throws(() => assertSyntaxPaths(`SAVE OUTFILE='${resolve('/etc/aps-pspp-out.sav')}'.`, opts), /允许的目录/)
       assert.throws(() => assertSyntaxPaths(`SAVE TRANSLATE /OUTFILE='${resolve('/etc/aps-pspp-out.csv')}'.`, opts), /允许的目录/)
       for (const space of ['\u00A0', '\u2003', '\u3000', '\u202F']) {
@@ -339,6 +365,20 @@ async function main() {
       assert.doesNotThrow(() => assertSyntaxPaths('SET PRINTBACK=OFF JOURNAL NONE.', opts), 'SET JOURNAL NONE after options is accepted')
       assert.doesNotThrow(() => assertSyntaxPaths('SET JOURNAL NONE /PRINTBACK=OFF.', opts), 'SET JOURNAL NONE followed by a slash option is accepted')
       assert.doesNotThrow(() => assertSyntaxPaths('SET JOURNAL NONE /PRINTBACK OFF.', opts), 'SET JOURNAL NONE followed by a slash option without = is accepted')
+      assert.doesNotThrow(() => assertSyntaxPaths('SET JOURNAL NONE /PRINTBACK=OFF /TLOOK=NONE.', opts), 'SET JOURNAL NONE followed by two slash options is accepted')
+      for (const syntax of [
+        'SET JOURNAL NONE FOO=value.',
+        'SET JOURNAL NONE PRINTBACK=OFF.',
+        `SET JOURNAL ON '${join(cwd, 'ok.log')}' PRINTBACK=OFF.`,
+        'SET JOURNAL NONE TLOOK=NONE.',
+        'SET JOURNAL NONE JOURNAL=NONE.',
+      ]) {
+        assert.throws(
+          () => assertSyntaxPaths(syntax, opts),
+          /SET 选项无法解析/,
+          `a bare WORD=value after NONE or a path is refused: ${syntax}`,
+        )
+      }
       for (const syntax of [
         `SET PRINTBACK=OFF JOURNAL ON foo.`,
         `SET JOURNAL ON foo.`,

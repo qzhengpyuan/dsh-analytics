@@ -13,8 +13,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 
-import { createTools } from '../lib/tools.js'
-import { WorkspaceRegistry } from '../lib/workspace.js'
+import { buildAnalysis, createTools } from '../lib/tools.js'
+import { Workspace, WorkspaceRegistry } from '../lib/workspace.js'
 import { resolveEngine } from '../lib/engine.js'
 
 let checks = 0
@@ -682,6 +682,225 @@ await check('pspp_run, pspp_run_file and pspp_export_document refuse unsafe synt
     process.env.HOME = savedHome
     process.env.USERPROFILE = savedUserProfile
     rmSync(fakeHome, { recursive: true, force: true })
+  }
+})
+
+await check('NPAR builders quote string group codes (including digit strings and Jonckheere)', () => {
+  assert.equal(
+    buildAnalysis('npar_kruskal', { variables: ['score'], by: 'grp', groupValues: ['1', '3'], groupString: true }),
+    "NPAR TESTS /KRUSKAL-WALLIS=score BY grp('1' '3').",
+  )
+  assert.equal(
+    buildAnalysis('npar_median', { variables: ['score'], by: 'grp', groupValues: ['1', '3'], groupString: true }),
+    "NPAR TESTS /MEDIAN=score BY grp('1' '3').",
+  )
+  assert.equal(
+    buildAnalysis('npar_jonckheere', { variable: 'score', by: 'grp', groupValues: ['A', 'C'], groupString: true }),
+    "NPAR TESTS /JONCKHEERE-TERPSTRA=score BY grp('A' 'C').",
+  )
+  assert.equal(
+    buildAnalysis('npar_jonckheere', { variable: 'score', by: 'grp', groupValues: ['1', '3'], groupString: true }),
+    "NPAR TESTS /JONCKHEERE-TERPSTRA=score BY grp('1' '3').",
+  )
+  assert.equal(
+    buildAnalysis('npar_kruskal', { variables: ['score'], by: 'group', groupValues: ['1', '3'], groupString: false }),
+    'NPAR TESTS /KRUSKAL-WALLIS=score BY group(1 3).',
+  )
+  assert.equal(
+    buildAnalysis('npar_median', { variables: ['score'], by: 'group', groupValues: ['1', '3'], groupString: false }),
+    'NPAR TESTS /MEDIAN=score BY group(1 3).',
+  )
+  assert.equal(
+    buildAnalysis('npar_jonckheere', { variable: 'score', by: 'group', groupValues: ['1', '2', '3'], groupString: false }),
+    'NPAR TESTS /JONCKHEERE-TERPSTRA=score BY group(1 3).',
+  )
+})
+
+await check('string grouping variables run through Kruskal, median and Jonckheere', async () => {
+  await open()
+  for (const procedure of ['npar_kruskal', 'npar_median', 'npar_jonckheere']) {
+    const run = await call('pspp_analyze', { procedure, variables: ['score'], by: 'grp', groupValues: ['A', 'B'] })
+    assert.match(run.syntax, /BY grp\('A' 'B'\)/, `${procedure} syntax: ${run.syntax}`)
+    assert.ok(run.tables.length >= 1, `${procedure} produced no output`)
+    assert.equal((run.diagnostics ?? []).filter((entry) => entry.severity === 'error').length, 0, JSON.stringify(run.diagnostics))
+  }
+})
+
+await check('pspp_save accepts force for a truncated dataset and refuses it otherwise', async () => {
+  const truncDir = mkdtempSync(join(tmpdir(), 'ap-tools-trunc-'))
+  try {
+    const csvPath = join(truncDir, 'many.csv')
+    writeFileSync(csvPath, `x\n${Array.from({ length: 8 }, (_, index) => index + 1).join('\n')}\n`)
+    const truncRegistry = new WorkspaceRegistry({
+      engine: resolveEngine(),
+      root: join(truncDir, 'ws'),
+      config: { timeoutMs: 120000, maxRows: 3 },
+    })
+    const truncTools = createTools({ registry: truncRegistry, config: { timeoutMs: 120000, maxRows: 3 } })
+    const truncByName = new Map(truncTools.map((tool) => [tool.name, tool]))
+    const truncExec = { agent: { session: { id: 'tools-trunc', header: { cwd: truncDir } } } }
+    const saveTool = truncByName.get('pspp_save')
+    assert.equal(saveTool.parameters.properties.force?.type, 'boolean', 'pspp_save must advertise force')
+    const opened = await truncByName.get('pspp_open').execute({ path: csvPath }, truncExec)
+    assert.equal(opened.cases, 3, JSON.stringify(opened).slice(0, 200))
+    const truncWorkspace = await truncRegistry.ensure(truncRegistry.resolveForTools('tools-trunc'))
+    assert.equal(truncWorkspace.dataset?.truncated, true)
+    const target = join(truncDir, 'out.sav')
+    await assert.rejects(
+      () => saveTool.execute({ path: target }, truncExec),
+      /force: true|前 3 个/,
+    )
+    assert.equal(existsSync(target), false, 'a refused save must not create the target')
+    const forced = await saveTool.execute({ path: target, force: true }, truncExec)
+    assert.equal(forced.caseCount, 3)
+    assert.ok(existsSync(target) && statSync(target).size > 0, 'the forced save wrote nothing')
+    const verifyExec = { agent: { session: { id: 'tools-trunc-verify', header: { cwd: truncDir } } } }
+    const reopened = await truncByName.get('pspp_open').execute({ path: target }, verifyExec)
+    assert.equal(reopened.cases, 3)
+  } finally {
+    rmSync(truncDir, { recursive: true, force: true })
+  }
+})
+
+await check('write tools wait for the workspace mutex instead of racing routes', async () => {
+  await open()
+  const primary = exec.agent.session.id
+  const lockWorkspace = await registry.ensure(registry.resolveForTools(primary))
+  assert.equal(lockWorkspace.id, registry.resolveForTools(primary))
+  const extraSav = join(dir, 'more.sav')
+  assert.ok(existsSync(extraSav), 'the fixture merge file is missing')
+  let release
+  const held = lockWorkspace.mutex.run(() => new Promise((resolveLock) => { release = resolveLock }))
+  await new Promise((resolveWait) => setTimeout(resolveWait, 10))
+  let mergeDone = false
+  let addDone = false
+  let appendDone = false
+  const pending = []
+  try {
+    pending.push(call('pspp_merge', { path: extraSav, kind: 'add' }).then((value) => { mergeDone = true; return value }))
+    pending.push(call('pspp_add_variable', { name: 'locked_col', type: 'numeric' }).then((value) => { addDone = true; return value }))
+    pending.push(call('pspp_append_cases', { cases: [{ score: 1, group: '1', grp: 'A' }] }).then((value) => { appendDone = true; return value }))
+    const deadline = Date.now() + 1000
+    while (lockWorkspace.mutex.pending < 4 && Date.now() < deadline) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 5))
+    }
+    assert.ok(lockWorkspace.mutex.pending >= 4, `only ${lockWorkspace.mutex.pending} tasks queued on the workspace mutex`)
+    assert.equal(mergeDone, false, 'pspp_merge must wait for the workspace lock')
+    assert.equal(addDone, false, 'pspp_add_variable must wait for the workspace lock')
+    assert.equal(appendDone, false, 'pspp_append_cases must wait for the workspace lock')
+  } finally {
+    release()
+  }
+  await Promise.all(pending)
+  assert.equal(mergeDone, true)
+  assert.equal(addDone, true)
+  assert.equal(appendDone, true)
+  const variables = await call('pspp_variables')
+  const names = (variables.variables ?? variables).map((entry) => entry.name ?? entry)
+  assert.ok(names.includes('locked_col'), names.join(' '))
+  await held
+})
+await check('a queued write tool stays on its resolved workspace after the active tab switches', async () => {
+  const multiSid = 'tools-mutex-switch'
+  const multiExec = { agent: { session: { id: multiSid, header: { cwd: dir } } } }
+  registry.setActive(multiSid, 'mutex-a')
+  await byName.get('pspp_new').execute({ variables: [{ name: 'x' }], rows: [{ x: 1 }] }, multiExec)
+  registry.setActive(multiSid, 'mutex-b')
+  await byName.get('pspp_new').execute({ variables: [{ name: 'y' }], rows: [{ y: 2 }] }, multiExec)
+  const wsA = await registry.ensure('mutex-a')
+  const wsB = await registry.ensure('mutex-b')
+  registry.setActive(multiSid, 'mutex-a')
+  let release
+  const held = wsA.mutex.run(() => new Promise((resolveLock) => { release = resolveLock }))
+  await new Promise((resolveWait) => setTimeout(resolveWait, 10))
+  let finished = false
+  const pending = byName.get('pspp_add_variable').execute({ name: 'landed' }, multiExec).then((value) => {
+    finished = true
+    return value
+  })
+  try {
+    const deadline = Date.now() + 1000
+    while (wsA.mutex.pending < 2 && Date.now() < deadline) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 5))
+    }
+    assert.ok(wsA.mutex.pending >= 2, `the tool did not queue on workspace A (pending=${wsA.mutex.pending})`)
+    assert.equal(finished, false, 'the tool must wait for workspace A')
+    registry.setActive(multiSid, 'mutex-b')
+    assert.equal(wsB.mutex.pending, 0, 'workspace B must not be locked for this call')
+  } finally {
+    release()
+  }
+  const result = await pending
+  await held
+  assert.ok(result.variables.includes('landed'), result.variables.join(' '))
+  const namesA = wsA.dataset.variables.map((entry) => entry.name)
+  const namesB = wsB.dataset.variables.map((entry) => entry.name)
+  assert.ok(namesA.includes('landed'), `workspace A was not updated: ${namesA.join(' ')}`)
+  assert.ok(!namesB.includes('landed'), `workspace B was modified instead: ${namesB.join(' ')}`)
+  assert.equal(wsA.mutex.pending, 0, 'workspace A must release the tool lock')
+  assert.equal(wsB.mutex.pending, 0, 'workspace B must never be locked for the call')
+  registry.setActive(multiSid, undefined)
+})
+
+await check('setCells appends only the needed columns for non-contiguous V names', async () => {
+  const pasteBase = mkdtempSync(join(tmpdir(), 'ap-tools-paste-'))
+  try {
+    const makeWorkspace = async (id, names, rows) => {
+      mkdirSync(join(pasteBase, id), { recursive: true })
+      const workspace = new Workspace({ id, root: pasteBase, engine: resolveEngine({}), config: { timeoutMs: 120000 } })
+      await workspace.createDataset({
+        variables: names.map((name) => ({ name, type: 'numeric' })),
+        rows,
+      })
+      return workspace
+    }
+    const namesOf = (workspace) => workspace.dataset.variables.map((entry) => entry.name)
+
+    const deleted = await makeWorkspace('deleted', ['V1', 'V2', 'V3'], [[1, 2, 3], [4, 5, 6]])
+    deleted.deleteVariable('V2')
+    assert.deepEqual(namesOf(deleted), ['V1', 'V3'])
+    const deletedResult = deleted.setCells([
+      { row: 0, variable: 'V1', value: 10 },
+      { row: 0, variable: 'V3', value: 30 },
+      { row: 0, variable: 'V4', value: 40 },
+      { row: 1, variable: 'V4', value: 41 },
+    ], { extend: true })
+    assert.equal(deletedResult.addedVariables, 1)
+    assert.deepEqual(namesOf(deleted), ['V1', 'V3', 'V4'])
+    assert.deepEqual(deleted.dataset.rows, [[10, 30, 40], [4, 6, 41]])
+
+    const aV3 = await makeWorkspace('a-v3', ['a', 'V3'], [[1, 2]])
+    const aV3Result = aV3.setCells([
+      { row: 0, variable: 'a', value: 11 },
+      { row: 0, variable: 'V3', value: 22 },
+      { row: 0, variable: 'V4', value: 33 },
+    ], { extend: true })
+    assert.equal(aV3Result.addedVariables, 1)
+    assert.deepEqual(namesOf(aV3), ['a', 'V3', 'V4'])
+    assert.deepEqual(aV3.dataset.rows, [[11, 22, 33]])
+
+    const v5b = await makeWorkspace('v5-b', ['V5', 'b'], [[1, 2], [3, 4]])
+    const v5bResult = v5b.setCells([
+      { row: 0, variable: 'V5', value: 50 },
+      { row: 0, variable: 'b', value: 60 },
+      { row: 0, variable: 'V6', value: 70 },
+    ], { extend: true })
+    assert.equal(v5bResult.addedVariables, 1)
+    assert.deepEqual(namesOf(v5b), ['V5', 'b', 'V6'])
+    assert.deepEqual(v5b.dataset.rows, [[50, 60, 70], [3, 4, null]])
+
+    const normal = await makeWorkspace('normal', ['a', 'b'], [[1, 2]])
+    const normalResult = normal.setCells([
+      { row: 0, variable: 'a', value: 10 },
+      { row: 0, variable: 'b', value: 20 },
+      { row: 0, variable: 'V3', value: 30 },
+      { row: 0, variable: 'V4', value: 40 },
+    ], { extend: true })
+    assert.equal(normalResult.addedVariables, 2)
+    assert.deepEqual(namesOf(normal), ['a', 'b', 'V3', 'V4'])
+    assert.deepEqual(normal.dataset.rows, [[10, 20, 30, 40]])
+  } finally {
+    rmSync(pasteBase, { recursive: true, force: true })
   }
 })
 

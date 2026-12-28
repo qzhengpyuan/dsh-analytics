@@ -100,4 +100,49 @@ assert.match(capped.message, /超过上限 64 MB/)
 checks += 1
 console.log('ok   a workbook that decompresses past the cap is refused, not read')
 
+check('an out-of-range row number is refused instead of building a sparse array', () => {
+  const evil = `<?xml version="1.0"?><worksheet><sheetData><row r="4294967295"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`
+  const started = Date.now()
+  assert.throws(() => readXlsx(zip([
+    { name: 'xl/workbook.xml', text: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', text: relsXml },
+    { name: 'xl/worksheets/sheet1.xml', text: evil },
+  ])), /行号|超出范围/)
+  assert.ok(Date.now() - started < 1000, 'rejecting the row must not hang')
+  const zero = `<?xml version="1.0"?><worksheet><sheetData><row r="0"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`
+  assert.throws(() => readXlsx(zip([
+    { name: 'xl/workbook.xml', text: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', text: relsXml },
+    { name: 'xl/worksheets/sheet1.xml', text: zero },
+  ])), /行号|超出范围/)
+})
+
+check('an out-of-range column reference is refused before it widens the row', () => {
+  for (const ref of ['ZZZZZZ1', 'ALM1']) {
+    const evil = `<?xml version="1.0"?><worksheet><sheetData><row r="1"><c r="${ref}"><v>1</v></c></row></sheetData></worksheet>`
+    assert.throws(() => readXlsx(zip([
+      { name: 'xl/workbook.xml', text: workbookXml },
+      { name: 'xl/_rels/workbook.xml.rels', text: relsXml },
+      { name: 'xl/worksheets/sheet1.xml', text: evil },
+    ])), /列引用|列数|超出范围/, `${ref} must be refused`)
+  }
+  const wideRow = `<?xml version="1.0"?><worksheet><sheetData><row r="1">${'<c><v>1</v></c>'.repeat(1001)}</row></sheetData></worksheet>`
+  assert.throws(() => readXlsx(zip([
+    { name: 'xl/workbook.xml', text: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', text: relsXml },
+    { name: 'xl/worksheets/sheet1.xml', text: wideRow },
+  ])), /列数|超出范围/)
+})
+
+check('the row and column limits still accept the largest valid boundary', () => {
+  const edge = `<?xml version="1.0"?><worksheet><sheetData><row r="200000"><c r="ALL1"><v>7</v></c></row></sheetData></worksheet>`
+  const result = readXlsx(zip([
+    { name: 'xl/workbook.xml', text: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', text: relsXml },
+    { name: 'xl/worksheets/sheet1.xml', text: edge },
+  ]))
+  assert.equal(result.sheets[0].rows.length, 200000)
+  assert.equal(result.sheets[0].rows[199999][999], 7)
+})
+
 console.log(`\n${checks} checks passed${process.exitCode ? ' (with failures)' : ''}`)

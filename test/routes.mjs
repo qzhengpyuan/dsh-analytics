@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { existsSync, readFileSync, symlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Workspace, WorkspaceRegistry } from '../lib/workspace.js'
 import { resolveEngine } from '../lib/engine.js'
 import { createHandler, isPublicRequest } from '../lib/routes.js'
+import { realPathOf, rootsFrom } from '../lib/paths.js'
 import { SettingsStore } from '../lib/settings.js'
 import { zip } from './zip.mjs'
 
@@ -156,7 +157,7 @@ class Res {
   console.log('ok   public probes and admitted Peer routing are recognized')
 }
 
-const call = async (method, url, body) => {
+const call = async (method, url, body, onHandler = handler) => {
   const payload = body ? JSON.stringify(body) : null
   const req = {
     method,
@@ -166,7 +167,7 @@ const call = async (method, url, body) => {
     on() {}, once() {}, removeListener() {},
   }
   const res = new Res()
-  await handler(req, res)
+  await onHandler(req, res)
   return { code: res.code, headers: res.headers, body: res.body, text: res.text, json: () => JSON.parse(res.text) }
 }
 
@@ -2375,5 +2376,364 @@ console.log('closed ->', r.code, r.json().state.dataset)
     process.env.HOME = savedHome
     process.env.USERPROFILE = savedUserProfile
     await rm(fakeHome, { recursive: true, force: true })
+  }
+}
+
+// S4: readFile must refuse hidden path segments, including through a symlink.
+{
+  const s4Home = await mkdtemp(join(tmpdir(), 'ap-route-s4-'))
+  const s4Link = join(s4Home, 'visible-link.txt')
+  try {
+    const visibleJson = join(s4Home, 'visible.json')
+    const visibleTxt = join(s4Home, 'visible.txt')
+    await writeFile(visibleJson, '{"ok":true}')
+    await writeFile(visibleTxt, 'plain text')
+    for (const [target, expected] of [[visibleJson, '{"ok":true}'], [visibleTxt, 'plain text']]) {
+      const res = await call('POST', `${base}/api/readFile`, { sessionId: sid, path: target })
+      assert.equal(res.code, 200, res.text)
+      assert.equal(res.json().result.text, expected)
+    }
+    await mkdir(join(s4Home, '.docker'), { recursive: true })
+    await writeFile(join(s4Home, '.docker', 'config.json'), '{"auths":{"registry":"TOPSECRET"}}')
+    await mkdir(join(s4Home, '.config', 'gcloud'), { recursive: true })
+    await writeFile(join(s4Home, '.config', 'gcloud', 'application_default_credentials.json'), '{"token":"TOPSECRET"}')
+    await writeFile(join(s4Home, '.hidden.json'), '{"token":"TOPSECRET"}')
+    for (const target of [
+      join(s4Home, '.docker', 'config.json'),
+      join(s4Home, '.config', 'gcloud', 'application_default_credentials.json'),
+      join(s4Home, '.hidden.json'),
+    ]) {
+      const res = await call('POST', `${base}/api/readFile`, { sessionId: sid, path: target })
+      assert.equal(res.code, 400, `${target} must be refused: ${res.text}`)
+      assert.match(res.json().error, /隐藏/)
+      assert.doesNotMatch(res.text, /TOPSECRET/)
+    }
+    symlinkSync(join(s4Home, '.docker', 'config.json'), s4Link, 'file')
+    const linked = await call('POST', `${base}/api/readFile`, { sessionId: sid, path: s4Link })
+    assert.equal(linked.code, 400, linked.text)
+    assert.match(linked.json().error, /隐藏/)
+    assert.doesNotMatch(linked.text, /TOPSECRET/)
+    console.log('ok   api/readFile refuses hidden files/directories and symlinks into them while visible text stays readable')
+  } finally {
+    await rm(s4Link, { force: true })
+    await rm(s4Home, { recursive: true, force: true })
+  }
+}
+// MS-1: hidden-segment roots must include the plugin root even when the data
+// directory lives outside the default roots.
+{
+  const isUnder = (parent, child) => {
+    const rel = relative(resolve(parent), resolve(child))
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  }
+  const defaults = rootsFrom([], { cwd: process.cwd() })
+  const outsideDefaults = (candidate) => !defaults.some((root) =>
+    isUnder(root, candidate) || isUnder(realPathOf(root), realPathOf(candidate)))
+  const parentCandidates = process.platform === 'win32'
+    ? [
+      process.env.PUBLIC,
+      process.env.ProgramData,
+      join(parse(homedir()).root, 'Users', 'Public'),
+      join(parse(homedir()).root, 'ProgramData'),
+    ]
+    : ['/var/tmp', '/private/var/tmp', '/dev/shm']
+  const failures = []
+  let outsideBase = null
+  for (const parent of parentCandidates) {
+    if (!parent) continue
+    try {
+      const candidate = await mkdtemp(join(parent, 'ap-route-s4-custom-'))
+      if (outsideDefaults(candidate)) {
+        outsideBase = candidate
+        break
+      }
+      failures.push(`${parent}: created ${candidate} but it is inside the default roots`)
+      await rm(candidate, { recursive: true, force: true })
+    } catch (error) {
+      failures.push(`${parent}: ${error.code ?? error.message}`)
+    }
+  }
+  assert.ok(outsideBase, `could not create a fixture directory outside the default roots (${failures.join('; ')})`)
+  try {
+    const customRoot = join(outsideBase, 'analytics')
+    assert.ok(outsideDefaults(customRoot), `fixture root ${customRoot} must be outside the default roots`)
+    const customSettings = new SettingsStore(customRoot, { registerTools: false })
+    const customRegistry = new WorkspaceRegistry({
+      root: customRoot,
+      config: {},
+      engine: resolveEngine({}),
+      settingsStore: customSettings,
+    })
+    const customHandler = createHandler({
+      registry: customRegistry,
+      connection: admitOwner(),
+      config: {},
+      settings: customSettings,
+    })
+    const customSid = 'route-s4-custom-root'
+    const secretDir = join(customRoot, '.secret')
+    await mkdir(secretDir, { recursive: true })
+    const secretFile = join(secretDir, 'data.json')
+    await writeFile(secretFile, '{"token":"TOPSECRET"}')
+    const visibleFile = join(customRoot, 'visible.json')
+    await writeFile(visibleFile, '{"ok":true}')
+    let res = await call('POST', `${base}/api/readFile`, { sessionId: customSid, path: visibleFile }, customHandler)
+    assert.equal(res.code, 200, res.text)
+    assert.equal(res.json().result.text, '{"ok":true}')
+    res = await call('POST', `${base}/api/readFile`, { sessionId: customSid, path: secretFile }, customHandler)
+    assert.equal(res.code, 400, res.text)
+    assert.match(res.json().error, /隐藏/)
+    assert.doesNotMatch(res.text, /TOPSECRET/)
+    const customLink = join(outsideBase, 'visible-link.json')
+    symlinkSync(secretFile, customLink, 'file')
+    res = await call('POST', `${base}/api/readFile`, { sessionId: customSid, path: customLink }, customHandler)
+    assert.equal(res.code, 400, res.text)
+    assert.match(res.json().error, /隐藏/)
+    assert.doesNotMatch(res.text, /TOPSECRET/)
+    const syntaxTarget = join(secretDir, 'leak.sps')
+    res = await call('POST', `${base}/api/saveSyntax`, { sessionId: customSid, path: syntaxTarget, text: 'FREQUENCIES /VARIABLES=x.' }, customHandler)
+    assert.equal(res.code, 400, res.text)
+    assert.match(res.json().error, /隐藏/)
+    assert.equal(existsSync(syntaxTarget), false)
+    const textTarget = join(secretDir, 'leak.txt')
+    res = await call('POST', `${base}/api/writeText`, { sessionId: customSid, path: textTarget, text: 'leak' }, customHandler)
+    assert.equal(res.code, 400, res.text)
+    assert.match(res.json().error, /隐藏/)
+    assert.equal(existsSync(textTarget), false)
+    const visibleSyntax = join(customRoot, 'visible.sps')
+    res = await call('POST', `${base}/api/saveSyntax`, { sessionId: customSid, path: visibleSyntax, text: 'FREQUENCIES /VARIABLES=x.' }, customHandler)
+    assert.equal(res.code, 200, res.text)
+    assert.equal(existsSync(visibleSyntax), true)
+    res = await call('GET', `${base}/api/dir?sessionId=${customSid}&path=${encodeURIComponent(secretDir)}`, undefined, customHandler)
+    assert.equal(res.code, 400, res.text)
+    assert.match(res.json().error, /隐藏/)
+    assert.doesNotMatch(res.text, /data\.json/)
+    res = await call('GET', `${base}/api/dir?sessionId=${customSid}&path=${encodeURIComponent(customLink)}`, undefined, customHandler)
+    assert.equal(res.code, 400, res.text)
+    res = await call('GET', `${base}/api/dir?sessionId=${customSid}&path=${encodeURIComponent(customRoot)}`, undefined, customHandler)
+    assert.equal(res.code, 200, res.text)
+    assert.ok(res.json().entries.some((entry) => entry.name === 'visible.json'), res.text)
+    res = await call('POST', `${base}/api/new`, { sessionId: customSid, variables: [{ name: 'x', type: 'numeric' }] }, customHandler)
+    assert.equal(res.code, 200, res.text)
+    res = await call('POST', `${base}/api/case`, { sessionId: customSid, values: { x: 1 } }, customHandler)
+    assert.equal(res.code, 200, res.text)
+    const exportedCsv = join(customRoot, 'exported.csv')
+    res = await call('POST', `${base}/api/export`, { sessionId: customSid, path: exportedCsv }, customHandler)
+    assert.equal(res.code, 200, res.text)
+    assert.match(await readFile(exportedCsv, 'utf8'), /1/)
+    const syntaxVisible = join(customRoot, 'syntax-visible.sav')
+    res = await call('POST', `${base}/api/run`, { sessionId: customSid, syntax: `SAVE OUTFILE='${syntaxVisible}'.` }, customHandler)
+    assert.equal(res.code, 200, res.text)
+    assert.equal(existsSync(syntaxVisible), true)
+    const hiddenSyntax = join(secretDir, 'hidden.sav')
+    res = await call('POST', `${base}/api/run`, { sessionId: customSid, syntax: `SAVE OUTFILE='${hiddenSyntax}'.` }, customHandler)
+    assert.equal(res.code, 400, res.text)
+    assert.match(res.json().error, /隐藏/)
+    assert.equal(existsSync(hiddenSyntax), false)
+    console.log('ok   hidden paths under a non-default data root are refused by readFile, saveSyntax and writeText')
+    console.log('ok   non-default data root allows visible export/syntax targets and api/dir while hidden targets stay refused')
+  } finally {
+    await rm(outsideBase, { recursive: true, force: true })
+  }
+}
+
+// S9: baseRevision must be a finite non-negative integer; garbage is a 400, not
+// a silent bypass of the optimistic concurrency check.
+{
+  const brSid = 'route-base-revision-boundary'
+  let res = await call('POST', `${base}/api/new`, { sessionId: brSid, cwd: home, variables: [{ name: 'x', type: 'numeric' }] })
+  assert.equal(res.code, 200, res.text)
+  res = await call('POST', `${base}/api/case`, { sessionId: brSid, values: { x: 1 } })
+  assert.equal(res.code, 200, res.text)
+  const before = await call('GET', `${base}/api/state?sessionId=${brSid}`)
+  const beforeRevision = before.json().state.revision
+  for (const bad of ['abc', '1abc', -1, 1.5, {}, true, '', ' 1']) {
+    const out = await call('POST', `${base}/api/cell`, {
+      sessionId: brSid, row: 0, variable: 'x', value: 99, baseRevision: bad,
+    })
+    assert.equal(out.code, 400, `baseRevision ${JSON.stringify(bad)} must be 400: ${out.text}`)
+    assert.equal(out.json().ok, false)
+  }
+  const afterBad = await call('GET', `${base}/api/state?sessionId=${brSid}`)
+  assert.equal(afterBad.json().state.revision, beforeRevision, 'invalid baseRevision must not write')
+  assert.equal(afterBad.json().state.conflictCount, 0, 'invalid baseRevision must not record a conflict')
+  const rows = await call('POST', `${base}/api/rows`, { sessionId: brSid, offset: 0, limit: 5 })
+  assert.deepEqual(rows.json().page.rows, [[1]], 'the refused write must not change the data')
+  const accepted = await call('POST', `${base}/api/cell`, {
+    sessionId: brSid, row: 0, variable: 'x', value: 2, baseRevision: String(beforeRevision),
+  })
+  assert.equal(accepted.code, 200, accepted.text)
+  const stale = await call('POST', `${base}/api/cell`, {
+    sessionId: brSid, row: 0, variable: 'x', value: 3, baseRevision: beforeRevision,
+  })
+  assert.equal(stale.code, 409, stale.text)
+  console.log('ok   baseRevision rejects non-integer values with 400 without losing the existing 409 conflict check')
+}
+
+// S8: saving a truncated dataset honours force for both the route and the tool.
+{
+  const forceHome = await mkdtemp(join(tmpdir(), 'ap-route-save-force-'))
+  try {
+    const csvPath = join(forceHome, 'many.csv')
+    const lines = ['x']
+    for (let index = 1; index <= 1200; index += 1) lines.push(String(index))
+    await writeFile(csvPath, `${lines.join('\n')}\n`)
+    const forceRoot = join(forceHome, 'analytics')
+    const forceSettings = new SettingsStore(forceRoot, { registerTools: false })
+    forceSettings.update({ maxRows: 1000 })
+    const forceRegistry = new WorkspaceRegistry({
+      root: forceRoot,
+      config: {},
+      engine: resolveEngine({}),
+      settingsStore: forceSettings,
+    })
+    const forceHandler = createHandler({ registry: forceRegistry, connection: admitOwner(), config: {}, settings: forceSettings })
+    const forceSid = 'route-save-force'
+    let res = await call('POST', `${base}/api/open`, { sessionId: forceSid, cwd: forceHome, path: csvPath }, forceHandler)
+    assert.equal(res.code, 200, res.text)
+    assert.equal(res.json().result.caseCount, 1000, res.text.slice(0, 200))
+    const state = await call('GET', `${base}/api/state?sessionId=${forceSid}`, undefined, forceHandler)
+    assert.equal(state.json().state.dataset?.truncated, true)
+    const target = join(forceHome, 'truncated.sav')
+    const refused = await call('POST', `${base}/api/save`, { sessionId: forceSid, cwd: forceHome, path: target }, forceHandler)
+    assert.equal(refused.code, 400, refused.text)
+    assert.match(refused.json().error, /force: true/)
+    assert.equal(existsSync(target), false, 'a refused save must not create the target')
+    const forced = await call('POST', `${base}/api/save`, { sessionId: forceSid, cwd: forceHome, path: target, force: true }, forceHandler)
+    assert.equal(forced.code, 200, forced.text)
+    assert.equal(forced.json().result.caseCount, 1000)
+    const verifySid = 'route-save-force-verify'
+    const verified = await call('POST', `${base}/api/open`, { sessionId: verifySid, cwd: forceHome, path: target }, forceHandler)
+    assert.equal(verified.code, 200, verified.text)
+    assert.equal(verified.json().result.caseCount, 1000)
+    console.log('ok   api/save refuses truncated data without force and writes the loaded cases with force')
+  } finally {
+    await rm(forceHome, { recursive: true, force: true })
+  }
+}
+
+// S6: on a non-ASCII profile the workspace directory falls back to ProgramData;
+// uploads there must still resolve and be listed by api/dir.
+{
+  const fallbackBase = await mkdtemp(join(tmpdir(), 'ap-route-fallback-'))
+  const nonAsciiBase = await mkdtemp(join(tmpdir(), 'ap-route-中文-'))
+  const savedProgramData = process.env.ProgramData
+  try {
+    process.env.ProgramData = fallbackBase
+    const fallbackRoot = join(nonAsciiBase, 'analytics')
+    const fallbackSettings = new SettingsStore(fallbackRoot, { registerTools: false })
+    const fallbackRegistry = new WorkspaceRegistry({
+      root: fallbackRoot,
+      config: {},
+      engine: resolveEngine({}),
+      settingsStore: fallbackSettings,
+    })
+    const fallbackHandler = createHandler({
+      registry: fallbackRegistry,
+      connection: admitOwner(),
+      config: {},
+      settings: fallbackSettings,
+    })
+    const fallbackSid = 'route-fallback'
+    const uploaded = await call('POST', `${base}/api/upload`, {
+      sessionId: fallbackSid,
+      name: 'drop.csv',
+      data: Buffer.from('x\n1\n2\n').toString('base64'),
+    }, fallbackHandler)
+    assert.equal(uploaded.code, 200, uploaded.text)
+    const stored = uploaded.json().result
+    const workspace = await fallbackRegistry.ensure(fallbackSid)
+    assert.notEqual(resolve(workspace.dir), resolve(workspace.root), 'the fixture must exercise the fallback directory')
+    assert.ok(resolve(workspace.dir).startsWith(resolve(fallbackBase) + sep), workspace.dir)
+    assert.equal(workspace.resolvePath(stored.path), stored.path)
+    const opened = await call('POST', `${base}/api/open`, { sessionId: fallbackSid, path: stored.path }, fallbackHandler)
+    assert.equal(opened.code, 200, opened.text)
+    assert.equal(opened.json().result.caseCount, 2, opened.text.slice(0, 200))
+    const listed = await call('GET', `${base}/api/dir?sessionId=${fallbackSid}&path=${encodeURIComponent(dirname(stored.path))}`, undefined, fallbackHandler)
+    assert.equal(listed.code, 200, listed.text)
+    assert.ok(JSON.parse(listed.text).entries.some((entry) => entry.name === basename(stored.path)), listed.text)
+    console.log('ok   a non-ASCII workspace fallback accepts saveUpload -> api/open and is listable by api/dir')
+  } finally {
+    if (savedProgramData === undefined) delete process.env.ProgramData
+    else process.env.ProgramData = savedProgramData
+    await rm(fallbackBase, { recursive: true, force: true })
+    await rm(nonAsciiBase, { recursive: true, force: true })
+  }
+}
+
+// F-07: api/state reports the real plugin data directory for the default
+// DSH_HOME, a custom DSH_HOME and an explicit dataDir.
+{
+  const { apply } = await import('../index.js')
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, DSH_HOME: process.env.DSH_HOME }
+  const tempDirs = []
+  const makeHost = (config) => {
+    const provided = {}
+    const ctx = {
+      effect: (fn) => { fn() },
+      provide: (name, value) => { provided[name] = value },
+      tools: { register: () => () => {} },
+      inject: () => {},
+    }
+    apply(ctx, config)
+    return provided.analytics
+  }
+  const checkDataDir = async (session, expected, host) => {
+    const res = await call('GET', `${base}/api/state?sessionId=${session}`, undefined, host)
+    assert.equal(res.code, 200, res.text)
+    const payload = res.json()
+    assert.equal(payload.dataDir, expected, res.text.slice(0, 300))
+    assert.deepEqual(Object.keys(payload).sort(), ['dataDir', 'ok', 'state'], 'api/state must not leak extra top-level fields')
+  }
+  try {
+    const defaultHome = await mkdtemp(join(tmpdir(), 'ap-datadir-home-'))
+    tempDirs.push(defaultHome)
+    process.env.HOME = defaultHome
+    process.env.USERPROFILE = defaultHome
+    delete process.env.DSH_HOME
+    const defaultService = makeHost({})
+    const defaultExpected = join(defaultHome, '.dsh', 'analytics')
+    assert.equal(defaultService.registry.root, defaultExpected)
+    const defaultHandler = createHandler({
+      registry: defaultService.registry,
+      connection: admitOwner(),
+      config: {},
+      settings: defaultService.settings,
+    })
+    await checkDataDir('datadir-default', defaultExpected, defaultHandler)
+
+    const customDsh = await mkdtemp(join(tmpdir(), 'ap-datadir-dsh-'))
+    tempDirs.push(customDsh)
+    process.env.DSH_HOME = customDsh
+    const dshService = makeHost({})
+    const dshExpected = join(customDsh, 'analytics')
+    assert.equal(dshService.registry.root, dshExpected)
+    const dshHandler = createHandler({
+      registry: dshService.registry,
+      connection: admitOwner(),
+      config: {},
+      settings: dshService.settings,
+    })
+    await checkDataDir('datadir-dsh-home', dshExpected, dshHandler)
+
+    const explicitData = await mkdtemp(join(tmpdir(), 'ap-datadir-explicit-'))
+    tempDirs.push(explicitData)
+    const explicitService = makeHost({ dataDir: explicitData })
+    const explicitExpected = join(explicitData, 'analytics')
+    assert.equal(explicitService.registry.root, explicitExpected)
+    const explicitHandler = createHandler({
+      registry: explicitService.registry,
+      connection: admitOwner(),
+      config: {},
+      settings: explicitService.settings,
+    })
+    await checkDataDir('datadir-explicit', explicitExpected, explicitHandler)
+    console.log('ok   api/state exposes dataDir for the default home, custom DSH_HOME and explicit dataDir')
+  } finally {
+    for (const key of ['HOME', 'USERPROFILE', 'DSH_HOME']) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+    for (const dir of tempDirs) await rm(dir, { recursive: true, force: true })
   }
 }
