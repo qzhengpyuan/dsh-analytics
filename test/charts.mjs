@@ -433,4 +433,182 @@ check('chart text is XML-escaped through the shared escaper', () => {
   assert.equal(svg.includes('\u0001'), false, 'control characters are stripped')
 })
 
+const chartVar = (name, type = 'numeric', extra = {}) => ({
+  name, type, label: '', width: 8, decimals: 2, format: type === 'string' ? 'A8' : 'F8.2', measure: type === 'string' ? 'nominal' : 'scale', role: 'input', missing: [], valueLabels: {}, ...extra,
+})
+
+check('a SUM bar puts its error whisker around the total, not the mean', () => {
+  const data = {
+    variables: [chartVar('score'), chartVar('g', 'string')],
+    rows: [[1, 'a'], [3, 'a'], [10, 'b'], [14, 'b']],
+  }
+  const model = buildChartModel(data, 'bar', { variable: 'score', by: 'g', statistic: 'SUM', errorBars: 'sd' })
+  const a = model.categories.find((entry) => entry.label === 'a')
+  const b = model.categories.find((entry) => entry.label === 'b')
+  assert.equal(a.value, 4, 'the bar height is the SUM')
+  assert.equal(b.value, 24)
+  const sdA = Math.sqrt(2)
+  const sdB = Math.sqrt(8)
+  assert.ok(Math.abs(a.errorLow - (4 - sdA)) < 0.02, `a low ${a.errorLow}`)
+  assert.ok(Math.abs(a.errorHigh - (4 + sdA)) < 0.02, `a high ${a.errorHigh}`)
+  assert.ok(Math.abs(b.errorLow - (24 - sdB)) < 0.02, `b low ${b.errorLow}`)
+  assert.ok(Math.abs(b.errorHigh - (24 + sdB)) < 0.02, `b high ${b.errorHigh}`)
+  const svg = renderSvg(model)
+  assert.equal((svg.match(/stroke="#24405f" stroke-width="1"/g) ?? []).length, 6, 'two whiskers per bar, each a vertical line plus two caps')
+  const sumWhiskers = [...svg.matchAll(/<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" stroke="#24405f" stroke-width="1"\/>/g)]
+    .map((match) => ({ x: Number(match[1]), x2: Number(match[3]), y1: Number(match[2]), y2: Number(match[4]) }))
+    .filter((entry) => entry.x === entry.x2)
+  const sumBars = [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="[\d.]+" fill="[^"]+" stroke="[^"]+" stroke-width="1"\/>/g)]
+    .map((match) => ({ x: Number(match[1]), y: Number(match[2]), width: Number(match[3]) }))
+    .filter((entry) => entry.y >= 40)
+  assert.equal(sumWhiskers.length, 2)
+  assert.equal(sumBars.length, 2)
+  for (const bar of sumBars) {
+    const center = bar.x + bar.width / 2
+    const whisker = sumWhiskers.find((entry) => Math.abs(entry.x - center) < 0.2)
+    assert.ok(whisker, `a whisker sits on the bar at x=${center}`)
+    assert.ok(Math.abs((whisker.y1 + whisker.y2) / 2 - bar.y) < 0.2, 'the whisker midpoint is the bar top (the SUM), not the mean')
+    assert.ok(whisker.y1 < bar.y && whisker.y2 > bar.y, 'the whisker straddles the bar top')
+  }
+})
+
+check('a stacked bar draws its error whisker at the cumulative segment position', () => {
+  const data = {
+    variables: [chartVar('score'), chartVar('cat', 'string'), chartVar('s', 'string')],
+    rows: [
+      [10, 'A', 's1'], [12, 'A', 's1'], [20, 'A', 's2'], [24, 'A', 's2'],
+      [5, 'B', 's1'], [7, 'B', 's1'], [8, 'B', 's2'], [10, 'B', 's2'],
+    ],
+  }
+  const model = buildChartModel(data, 'bar', { variable: 'score', by: 'cat', stack: 's', statistic: 'MEAN', errorBars: 'sd' })
+  assert.equal(model.shape, 'stacked')
+  assert.equal(model.errorBars, 'sd')
+  const svg = renderSvg(model)
+  const xForA = 56 + (486 / 2) / 2
+  const whiskers = [...svg.matchAll(/<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" stroke="#24405f" stroke-width="1"\/>/g)]
+    .map((match) => ({ x: Number(match[1]), x2: Number(match[3]), y1: Number(match[2]), y2: Number(match[4]) }))
+    .filter((entry) => entry.x === entry.x2)
+  const aWhiskers = whiskers.filter((entry) => Math.abs(entry.x - xForA) < 0.2)
+  assert.equal(aWhiskers.length, 2, 'one whisker per stacked segment')
+  assert.ok(aWhiskers[1].y2 < aWhiskers[0].y1, 'the second segment whisker sits above the first, at the cumulative total')
+  const bars = [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="[\d.]+" height="[\d.]+" fill="[^"]+" stroke="[^"]+" stroke-width="1"\/>/g)]
+    .map((match) => ({ x: Number(match[1]), y: Number(match[2]) }))
+    .filter((entry) => entry.x < 300 && entry.y >= 40)
+  const stackTop = Math.min(...bars.map((entry) => entry.y))
+  assert.ok(aWhiskers[1].y1 < stackTop, 'the upper whisker extends above the cumulative stack top')
+  assert.ok(aWhiskers[0].y2 > stackTop, 'the lower segment whisker stays inside the stack')
+
+  const percent = buildChartModel(data, 'bar', { variable: 'score', by: 'cat', stack: 's', shape: 'stacked100', statistic: 'MEAN', errorBars: 'sd' })
+  assert.equal(percent.shape, 'stacked100')
+  const percentSvg = renderSvg(percent)
+  const percentWhiskers = [...percentSvg.matchAll(/<line x1="([\d.]+)" y1="([\d.]+)" x2="([\d.]+)" y2="([\d.]+)" stroke="#24405f" stroke-width="1"\/>/g)]
+    .map((match) => ({ x: Number(match[1]), x2: Number(match[3]), y1: Number(match[2]), y2: Number(match[4]) }))
+    .filter((entry) => entry.x === entry.x2)
+    .filter((entry) => Math.abs(entry.x - xForA) < 0.2)
+  assert.equal(percentWhiskers.length, 2)
+  const percentBars = [...percentSvg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="[\d.]+" height="[\d.]+" fill="[^"]+" stroke="[^"]+" stroke-width="1"\/>/g)]
+    .map((match) => ({ x: Number(match[1]), y: Number(match[2]) }))
+    .filter((entry) => entry.x < 300 && entry.y >= 40)
+  const percentTop = Math.min(...percentBars.map((entry) => entry.y))
+  assert.ok(percentWhiskers[1].y1 < percentTop, 'a percentage stack whisker stays in percentage coordinates and can pass 100%')
+  assert.ok(percentWhiskers[1].y1 >= 39.9, 'the whisker above 100% stays inside the plot area instead of being clipped')
+  const tick100 = [...percentSvg.matchAll(/<text x="48\.0" y="([\d.]+)" text-anchor="end" font-size="10" fill="#555">100<\/text>/g)].map((match) => Number(match[1]))
+  assert.equal(tick100.length, 1, 'the axis labels 100%')
+  assert.ok(tick100[0] > 40.5, 'the 100% tick sits below the plot top, so the axis extends past 100%')
+  assert.ok(Math.abs(tick100[0] - 3.5 - percentTop) < 0.2, 'the 100% tick aligns with the full-height bar top')
+})
+
+check('sortCategories orders bar categories the way the renderer draws them', () => {
+  const data = {
+    variables: [chartVar('score'), chartVar('g', 'string')],
+    rows: [[1, 'a'], [10, 'b'], [5, 'c']],
+  }
+  const desc = buildChartModel(data, 'bar', { variable: 'score', by: 'g', sortCategories: 'desc' })
+  assert.deepEqual(desc.categories.map((entry) => entry.label), ['b', 'c', 'a'])
+  const svg = renderSvg(desc)
+  const xb = svg.indexOf('>b</text>')
+  const xc = svg.indexOf('>c</text>')
+  const xa = svg.indexOf('>a</text>')
+  assert.ok(xb >= 0 && xb < xc && xc < xa, `axis labels follow the sort: ${xb}, ${xc}, ${xa}`)
+  const asc = buildChartModel(data, 'bar', { variable: 'score', by: 'g', sortCategories: 'asc' })
+  assert.deepEqual(asc.categories.map((entry) => entry.label), ['a', 'c', 'b'])
+  const ascSvg = renderSvg(asc)
+  assert.ok(ascSvg.indexOf('>a</text>') < ascSvg.indexOf('>c</text>') && ascSvg.indexOf('>c</text>') < ascSvg.indexOf('>b</text>'))
+  const plain = buildChartModel(data, 'bar', { variable: 'score', by: 'g' })
+  assert.deepEqual(plain.categories.map((entry) => entry.label), ['a', 'b', 'c'], 'without sortCategories the code order stays')
+})
+
+check('sortCategories orders stacked and clustered bars by the bar total', () => {
+  const stackedData = {
+    variables: [chartVar('score'), chartVar('cat', 'string'), chartVar('s', 'string')],
+    rows: [[100, 'A', 's1'], [1, 'A', 's2'], [90, 'B', 's1'], [80, 'B', 's2']],
+  }
+  const desc = buildChartModel(stackedData, 'bar', { variable: 'score', by: 'cat', stack: 's', statistic: 'SUM', sortCategories: 'desc' })
+  assert.deepEqual(desc.categories.map((entry) => entry.label), ['B', 'B', 'A', 'A'])
+  assert.deepEqual(desc.categories.map((entry) => entry.value), [90, 80, 100, 1])
+  assert.ok(renderSvg(desc).indexOf('>B</text>') < renderSvg(desc).indexOf('>A</text>'), 'the stacked axis puts the larger total first')
+  const asc = buildChartModel(stackedData, 'bar', { variable: 'score', by: 'cat', stack: 's', statistic: 'SUM', sortCategories: 'asc' })
+  assert.deepEqual(asc.categories.map((entry) => entry.label), ['A', 'A', 'B', 'B'])
+  assert.ok(renderSvg(asc).indexOf('>A</text>') < renderSvg(asc).indexOf('>B</text>'), 'and the smaller total first ascending')
+
+  const clusteredData = {
+    variables: [chartVar('score'), chartVar('cat', 'string'), chartVar('grp', 'string')],
+    rows: [[60, 'A', 'c1'], [40, 'A', 'c1'], [1, 'A', 'c2'], [50, 'B', 'c1'], [40, 'B', 'c1'], [10, 'B', 'c2'], [70, 'B', 'c2']],
+  }
+  const clustered = buildChartModel(clusteredData, 'bar', { variable: 'score', by: 'cat', cluster: 'grp', statistic: 'MEAN', sortCategories: 'desc' })
+  assert.equal(clustered.shape, 'clustered')
+  assert.deepEqual([...new Set(clustered.categories.map((entry) => entry.label))], ['B', 'A'], 'B totals 45+40=85 over A 50+1=51')
+  assert.deepEqual(clustered.categories.map((entry) => entry.clusterKey), ['c1', 'c2', 'c1', 'c2'])
+  const clusteredSvg = renderSvg(clustered)
+  assert.ok(clusteredSvg.indexOf('>B</text>') < clusteredSvg.indexOf('>A</text>'), 'clustered axis labels follow the total order')
+  const clusteredAsc = buildChartModel(clusteredData, 'bar', { variable: 'score', by: 'cat', cluster: 'grp', statistic: 'MEAN', sortCategories: 'asc' })
+  assert.deepEqual([...new Set(clusteredAsc.categories.map((entry) => entry.label))], ['A', 'B'])
+  const clusteredAscSvg = renderSvg(clusteredAsc)
+  assert.ok(clusteredAscSvg.indexOf('>A</text>') < clusteredAscSvg.indexOf('>B</text>'))
+})
+
+check('sortCategories reorders Pareto bars and recomputes the cumulative curve', () => {
+  const data = {
+    variables: [chartVar('defect', 'string')],
+    rows: [['A'], ['A'], ['A'], ['B'], ['B'], ['C']],
+  }
+  const asc = buildChartModel(data, 'pareto', { variable: 'defect', sortCategories: 'asc' })
+  assert.deepEqual(asc.bars.map((bar) => bar.label), ['C', 'B', 'A'])
+  assert.deepEqual(asc.bars.map((bar) => bar.count), [1, 2, 3])
+  assert.deepEqual(asc.bars.map((bar) => bar.cumulative), [16.67, 50, 100])
+  const svg = renderSvg(asc)
+  assert.ok(svg.indexOf('>C</text>') < svg.indexOf('>B</text>') && svg.indexOf('>B</text>') < svg.indexOf('>A</text>'), 'bars and axis labels share the order')
+  const desc = buildChartModel(data, 'pareto', { variable: 'defect', sortCategories: 'desc' })
+  assert.deepEqual(desc.bars.map((bar) => bar.label), ['A', 'B', 'C'])
+  assert.deepEqual(desc.bars.map((bar) => bar.cumulative), [50, 83.33, 100])
+})
+
+check('sortCategories keeps area labels, points and series in one order', () => {
+  const data = {
+    variables: [chartVar('score'), chartVar('g', 'string')],
+    rows: [[1, 'a'], [10, 'b'], [5, 'c']],
+  }
+  const area = buildChartModel(data, 'area', { variable: 'score', by: 'g', sortCategories: 'desc' })
+  assert.deepEqual(area.labels, ['b', 'c', 'a'])
+  assert.deepEqual(area.points.map((point) => point.label), ['b', 'c', 'a'])
+  assert.deepEqual(area.points.map((point) => point.value), [10, 5, 1])
+  assert.deepEqual(area.series[0].points.map((point) => point.label), ['b', 'c', 'a'])
+  assert.deepEqual(area.series[0].points.map((point) => point.value), [10, 5, 1])
+  const svg = renderSvg(area)
+  assert.ok(svg.indexOf('>b</text>') < svg.indexOf('>c</text>') && svg.indexOf('>c</text>') < svg.indexOf('>a</text>'), 'axis labels are drawn in the sorted order')
+})
+
+check('a scatter group value that is a user missing code joins the missing series', () => {
+  const data = {
+    variables: [chartVar('x'), chartVar('y'), chartVar('g', 'numeric', { missing: [9] })],
+    rows: [[1, 2, 1], [2, 4, 2], [3, 6, 9]],
+  }
+  const model = buildChartModel(data, 'scatterplot', { x: 'x', y: 'y', group: 'g' })
+  const labels = model.series.map((entry) => entry.label)
+  assert.ok(!labels.includes('null'), `series labels: ${labels.join(',')}`)
+  assert.ok(labels.includes('（缺失）'), `series labels: ${labels.join(',')}`)
+  const missing = model.series.find((entry) => entry.label === '（缺失）')
+  assert.deepEqual(missing.points, [[3, 6]])
+})
+
 console.log(`${checks} checks passed`)

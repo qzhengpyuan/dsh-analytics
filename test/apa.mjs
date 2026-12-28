@@ -107,5 +107,23 @@ check('kinds without an APA form are listed as skipped, not guessed', () => {
   assert.deepEqual(result.skipped.sort(), ['descriptives', 'ttest-independent'])
 })
 
+check('correlation with unknown n omits n instead of printing n = 0', () => {
+  const base = { kind: 'correlation', table: 'Correlations', values: { left: 'x', right: 'y', r: '.50', p: '.050' } }
+  for (const n of [null, undefined, '', 0]) {
+    const [line] = texts([{ ...base, values: { ...base.values, n } }])
+    assert.equal(line, 'Pearson 相关（x–y）：r = .50, p = .050', `n=${String(n)}: ${line}`)
+    assert.doesNotMatch(line, /n = /)
+  }
+  const [known] = texts([{ ...base, values: { ...base.values, n: 12 } }])
+  assert.equal(known, 'Pearson 相关（x–y）：r(10) = .50, p = .050, n = 12')
+})
+
+check('a missing group mean or SD does not produce a fabricated Cohen d', () => {
+  const groups = [{ n: '30', mean: null, sd: '.71' }, { n: '30', mean: '7.50', sd: '.71' }]
+  const bare = [{ kind: 'ttest-independent', table: 'Independent Samples Test', values: { variable: 'y', t: -2.83, df: 58, p: '.006', meanDifference: -2, groups } }]
+  const [line] = texts(bare)
+  assert.doesNotMatch(line, /d = /)
+})
+
 console.log(`${checks} checks`)
 if (process.exitCode) process.exit(1)

@@ -126,4 +126,48 @@ check('only the first two hundred hits are listed, and a note says how many are 
   assert.ok(report.details.notes.some((note) => note.includes('共 600 处')), 'and a note says how many were hidden')
 })
 
+check('an explicitly named string variable is not scored against numeric percentiles', () => {
+  const data = dataset([{ ...variable('code', 1), type: 'string', format: 'A8' }], [['10'], ['12'], ['99'], ['11']])
+  const report = outlierReport(data, { variables: ['code'] })
+  assert.equal(report.variables, 1)
+  assert.equal(report.hits, 0)
+  assert.equal(report.flagged, 0)
+  assert.equal(report.summary.matrix[1][0], 'code')
+  assert.equal(report.summary.matrix[1][2], '·')
+  assert.equal(report.summary.matrix[1][3], '·')
+  assert.equal(report.summary.matrix[1][6], '0')
+  assert.ok(report.summary.notes.some((note) => note.includes('没有计算界值') && note.includes('code')))
+})
+
+check('an explicitly named variable without a type is treated as numeric', () => {
+  const data = dataset([{ ...variable('u', 1), type: undefined }], [[1], [2], [3], [100]])
+  const report = outlierReport(data, { variables: ['u'], percentiles: [10, 90] })
+  assert.equal(report.variables, 1)
+  assert.notEqual(report.summary.matrix[1][2], '·', 'the untyped variable gets numeric bounds')
+  assert.equal(report.hits, 2)
+})
+
+check('a repeated variable name is reported and counted once', () => {
+  const data = dataset([variable('y', 1)], [[1], [2], [3], [4], [5], [6], [7], [8], [9], [100]])
+  const report = outlierReport(data, { variables: ['y', 'y', 'y'], percentiles: [10, 90] })
+  assert.equal(report.variables, 1)
+  assert.equal(report.summary.matrix.length, 2, 'one data row, not three copies of y')
+  assert.equal(report.hits, 2)
+  assert.equal(report.flagged, 2)
+  assert.equal(detailRows(report).length, 2)
+  assert.equal(report.summary.matrix[1][6], '2')
+})
+
+check('a mixed selection keeps each valid variable once and leaves strings unbanded', () => {
+  const data = dataset(
+    [variable('y', 1), { ...variable('code', 2), type: 'string', format: 'A8' }],
+    [[1, '10'], [2, '12'], [3, '99'], [4, '11'], [5, '10'], [100, '12']],
+  )
+  const report = outlierReport(data, { variables: ['y', 'code', 'y'], percentiles: [10, 90] })
+  assert.equal(report.variables, 2)
+  assert.deepEqual(report.summary.matrix.slice(1).map((row) => row[0]), ['y', 'code'])
+  assert.equal(report.summary.matrix[2][2], '·', 'the text variable stays unbanded')
+  assert.equal(report.flagged, 2)
+})
+
 console.log(`\n${passed} checks passed in test/outliers.mjs`)

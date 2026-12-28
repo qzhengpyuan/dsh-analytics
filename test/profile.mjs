@@ -145,4 +145,54 @@ check('a clean dataset says so instead of inventing problems', () => {
   assert.equal(table.notes[0], '没有发现需要处理的问题')
 })
 
+check('columns with the same values but different missing positions are not duplicates', () => {
+  const profile = profileDataset(datasetOf(
+    [{ name: 'a', type: 'numeric' }, { name: 'b', type: 'numeric' }],
+    [[1, 1], [2, null], [null, 2], [3, 3]],
+  ))
+  assert.deepEqual(profile.duplicates, [])
+  assert.equal(profile.findings.some((entry) => /完全一样/.test(entry.text)), false)
+})
+
+check('columns with identical values and identical missing positions are still duplicates', () => {
+  const profile = profileDataset(datasetOf(
+    [{ name: 'a', type: 'numeric' }, { name: 'b', type: 'numeric' }],
+    [[1, 1], [null, null], [2, 2], [3, 3]],
+  ))
+  assert.deepEqual(profile.duplicates, [['a', 'b']])
+  assert.ok(profile.findings.some((entry) => entry.variable === 'a' && /完全一样/.test(entry.text)))
+})
+
+check('different user missing codes change the signature, the same code keeps it', () => {
+  const rows = [[1, 1], [2, 2], [9, 9], [3, 3]]
+  const different = profileDataset(datasetOf(
+    [{ name: 'a', type: 'numeric', missing: [9] }, { name: 'b', type: 'numeric', missing: [8] }],
+    rows,
+  ))
+  assert.deepEqual(different.duplicates, [], '9 is missing in a but a value in b')
+  const same = profileDataset(datasetOf(
+    [{ name: 'a', type: 'numeric', missing: [9] }, { name: 'b', type: 'numeric', missing: [9] }],
+    rows,
+  ))
+  assert.deepEqual(same.duplicates, [['a', 'b']])
+})
+
+check('mixed numeric and text columns, and text missing patterns, are not conflated', () => {
+  const mixed = profileDataset(datasetOf(
+    [{ name: 'a', type: 'numeric' }, { name: 'b', type: 'string' }],
+    [[1, '1'], [2, '2'], [3, '3']],
+  ))
+  assert.deepEqual(mixed.duplicates, [], 'numeric 1 and text "1" are different columns')
+  const textMissing = profileDataset(datasetOf(
+    [{ name: 'a', type: 'string' }, { name: 'b', type: 'string' }],
+    [['x', 'x'], ['y', ''], ['', 'y'], ['z', 'z']],
+  ))
+  assert.deepEqual(textMissing.duplicates, [], 'the blank sits in different rows')
+  const textSame = profileDataset(datasetOf(
+    [{ name: 'a', type: 'string' }, { name: 'b', type: 'string' }],
+    [['x', 'x'], ['', ''], ['y', 'y'], ['z', 'z']],
+  ))
+  assert.deepEqual(textSame.duplicates, [['a', 'b']])
+})
+
 console.log(`\nprofile: ${checks} checks passed`)

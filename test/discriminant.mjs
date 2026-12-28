@@ -146,4 +146,48 @@ check('non-diagonal within and between matrices give the analytic eigenvalues', 
   assert.ok(Math.abs(out.model.eigenvalues[1] - expected[1]) < 1e-3, `second eigenvalue ${out.model.eigenvalues[1]} vs ${expected[1]}`)
 })
 
+check('the Fisher table includes the constant term and the model exposes it', () => {
+  const out = computeDiscriminant({ variables: numeric(), rows: overlapping }, { group: 'g', variables: ['x', 'y'], priors: 'size' })
+  const table = out.tables[3].matrix
+  assert.equal(table.length, 4, 'header + two predictors + constant')
+  assert.equal(table.at(-1)[0], '常数项')
+  assert.deepEqual(Object.keys(out.model.constants).sort(), ['1', '2'])
+  assert.equal(out.model.weights['1'].length, 2)
+  const keys = table[0].slice(1).map((heading) => heading.replace(/^组 /, ''))
+  const weights = Object.fromEntries(keys.map((key) => [key, []]))
+  const constants = {}
+  for (const row of table.slice(1)) {
+    if (row[0] === '常数项') keys.forEach((key, index) => { constants[key] = Number(row[index + 1]) })
+    else keys.forEach((key, index) => weights[key].push(Number(row[index + 1])))
+  }
+  for (const key of keys) {
+    assert.ok(Math.abs(constants[key] - out.model.constants[key]) < 0.001, `constant of group ${key}`)
+    out.model.weights[key].forEach((weight, index) => assert.ok(Math.abs(weight - weights[key][index]) < 0.001))
+  }
+  let correct = 0
+  for (const row of overlapping) {
+    let best = null
+    let bestScore = -Infinity
+    for (const key of keys) {
+      const score = row[1] * weights[key][0] + row[2] * weights[key][1] + constants[key]
+      if (score > bestScore) {
+        bestScore = score
+        best = key
+      }
+    }
+    if (Number(best) === row[0]) correct += 1
+  }
+  assert.equal(correct, out.model.correct, 'recomputing from the displayed table reproduces the model classification')
+})
+
+check('size priors shift only the Fisher constants, not the coefficients', () => {
+  const rows = [...clean, [1, 4, 4], [1, 3, 3], [1, 4, 6], [1, 2, 4]]
+  const equal = computeDiscriminant({ variables: numeric(), rows }, { group: 'g', variables: ['x', 'y'] })
+  const sized = computeDiscriminant({ variables: numeric(), rows }, { group: 'g', variables: ['x', 'y'], priors: 'size' })
+  assert.deepEqual(equal.tables[3].matrix.slice(1, -1), sized.tables[3].matrix.slice(1, -1), 'the weight rows are identical')
+  const shifts = sized.tables[3].matrix.at(-1).slice(1).map((value, index) => Number(value) - Number(equal.tables[3].matrix.at(-1)[index + 1]))
+  assert.ok(Math.abs(shifts[0] - Math.log(2 * 10 / 16)) < 0.0002, `group 1 prior shift ${shifts[0]}`)
+  assert.ok(Math.abs(shifts[1] - Math.log(2 * 6 / 16)) < 0.0002, `group 2 prior shift ${shifts[1]}`)
+})
+
 console.log(`${checks} checks passed`)
