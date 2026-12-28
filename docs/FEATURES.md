@@ -53,6 +53,7 @@
 - **拖入语法文件**：`.sps` 不当数据打开，而是把内容填进**当前文档的语法编辑器并切到「语法」视图**；不新建文档、不动当前数据集（所以紧接着拖入数据文件时，标签页不会张冠李戴）。
 - **语法草稿按文档分开**：每个数据文档各有一份语法草稿（存 localStorage 的 `ap.syntaxByDoc`，键是文档 id），切换标签页时编辑器跟着换；关掉文档时它的草稿一并丢弃。所以一段语法只在它所属的那个数据集上运行。
 - **拖放打开**：把 `.sav/.por/.sys/.csv/.txt/.tsv/.xlsx/.ods/.dta/.sps` 拖到面板上会先上传进工作区（`<sessionId>/uploads/<10 位以上时间戳+3 位序号>-<原文件名>`，同一文件反复拖入不会变成 `名字 (3).sav`）再按正常流程打开；上限 64 MB。显示时一律去掉数字前缀。浏览器只把文件的内容交给页面、不交路径，所以这份是**副本**：host 对副本的 `sourcePath` 直接返回 `null`，界面只能显示「文件名（拖入副本 · 路径未知）」，此时点保存会要求「另存为…」而不是悄悄写回副本。用「文件 → 打开数据…」选择磁盘路径则是就地打开，保存写回原文件。拖放事件在面板内 `stopPropagation`，所以文件不会同时被对话输入框收走；拖到面板外松手时蓝色提示层会立即消失。
+- **拖入右侧栏**：文件拖拽（`dataTransfer.types` 含 `Files`）进入右侧栏容器（`[data-sidebar-right-session]`、`[data-sidebar-right-panel]`、`[data-rightbar-col]`）即被接管：`dragover` 在捕获阶段 `preventDefault` 并设 `dropEffect='copy'`，不再按扩展名预筛；`drop` 一律 `preventDefault` 阻止浏览器打开或导航到被拖文件，只有 `.sav/.por/.sys/.dta`（不区分大小写）逐个经 `api/upload` 上传副本，再以 `dsh-resource://file/session/<会话>/<上传路径>` 走 `openResource()` 打开统计分析页签；上传中、已拖入、上传失败与「只支持 .sav / .por / .sys / .dta 数据文件」提示都用页面右下角 toast，非数据文件不建标签也不上传。容器没有会话属性时用 `sidebarRight.mounted` 的 `getSnapshot()` 取当前会话。监听器挂在 `document` 捕获阶段（卸载时按同一 `capture` 标识移除），所以右侧栏标签栏自己的 `onDragOver/onDrop` 即使 `stopPropagation` 也拦不到；只接管文件拖拽，标签拖拽、文本拖拽等非文件事件完全不动。排除区域：本面板 `.ap-root`、better-sidebar 文件树 `[data-sidebar-surface="files"]`、宿主内置「文件」面板 `[data-files-page]` / `[data-files-navigator]`、链接 `a`、表单控件与可编辑区（`input`/`textarea`/`select`/非 `contenteditable="false"` 的可编辑节点）；已 `defaultPrevented` 的事件不重复处理。
 - **标签只留一行**：PSPP 的语法一行一条命令，标签里的换行会把字符串截断（`VALUE LABELS: Unterminated string constant`，整个 `.sav` 写不出来）。所以变量标签与值标签在**建库、插入变量、改属性、批量补丁、设值标签、写盘**六处统一走 `lib/dataset.js` 的 `flattenLabel`：`\r \n \t \f \v`、U+2028/U+2029/U+0085 都压成一个空格再 trim，压完为空的整条丢掉（不会发出 `''`）。内存与 `.sav` 因此逐字一致。**已知边界（有意为之）**：打开一个外部生成的 `.sav` 时按磁盘原样读入（`DISPLAY DICTIONARY` 的输出按 CSV 记录切行，标签里的换行不会再劈开记录、也不会多出幻影变量），不就地改写用户数据，等下一次保存才归一；`label: null` 当作没有标签（空串），不再变成字面量 `"null"`。
 - **变量视图**：列 = 名称 / 类型 / 宽度 / 小数 / 标签 / 值 / 缺失 / 列 / 测量 / 对齐 / 角色；单击单元格就地编辑（回车提交并下移、Tab 提交并右移、Esc 取消，输入框把原值显示为占位提示），改名称/类型/宽度/小数/标签/对齐在保存时写回 `.sav`（`FORMATS` + `VARIABLE ALIGNMENT`）。**表头右边界可拖动改列宽**（48–600 px，双击恢复默认），宽度存在 localStorage 的 `ap.varWidths`。
 - **语法视图**：等宽编辑区 + 左侧行号栏，`Ctrl+Enter` 运行；`Tab` 在编辑器内插入两个空格（不跳出编辑器）；「运行并保存数据」用于会产生数据变更的语法。输入时自动补全：**数据集变量（优先级最高）→ 已用到的变量 → PSPP 命令前缀**，最多 8 条；`↑↓` 选择、`Enter`/`Tab` 接受、`Esc` 关闭、`Ctrl+Space` 手动唤出；注释内部不提示。
@@ -76,6 +77,7 @@
 
 **面板菜单栏 → 设置 → 选项…**（0.52.0 起不再往 DSH 设置页里加「统计分析」一栏：同一组旋钮
 摆两处，用户记不清改的是哪个，面板也没法说清「这是本工作台的设置」）。
+设置菜单另有「反馈…」与「关于本插件…」（见第 8 节）。
 写 `~/.dsh/analytics/settings.json`（宿主半 `lib/settings.js`，`GET/POST api/settings`）：
 
 | 项 | 默认 | 生效时机 |
@@ -182,7 +184,7 @@ SPSS 每打开一个文件就多一个数据编辑器窗口；这里对应「多
 | 导出输出为 Excel（.xlsx）… | 每张表一个工作表（表名取表格标题，重名自动加序号，最长 31 字符），标题合并首行，纯数字单元格写成数值型（可在 Excel 里直接求和/作图）；**表内自洽量写成真公式**（频率表百分比 = 计数/合计、Valid Percent = 计数/有效合计、Cumulative Percent 逐行累加、合计行 = SUM；交叉表行/列合计 = SUM；交叉表的 `Chi-Square Tests` 表按行标签（Pearson / Likelihood Ratio / Continuity / Linear-by-Linear）写 `_xlfn.CHISQ.DIST.RT(Value, df)`，Fisher 精确检验与个案数行跳过；t 检验 `Sig. (2-tailed)` = `_xlfn.T.DIST.2T(ABS(t), df)`、卡方检验 `Asymp. Sig.` = `_xlfn.CHISQ.DIST.RT(χ², df)`（Excel 2010 之后的函数必须带 `_xlfn.` 前缀，否则真 Excel 报 `#NAME?`）；Logistic 系数表 Wald = (B/S.E.)²、Sig. = CHISQ.DIST.RT(Wald,1)、Exp(B) = EXP(B)、区间 = EXP(B ± 1.96·S.E.)；ANOVA 的 F 检验 = `_xlfn.F.DIST.RT(F, df1, df2)`（df1 取 Regression 行、df2 取 Residual 行，同表内即可算）；回归系数表的 Sig. 因 df 不在本表，按标题里的因变量名找到同批输出的 `ANOVA (x)` 工作表，取 Residual 行的 df 写成跨表引用 `_xlfn.T.DIST.2T(ABS(t),'ANOVA (x)'!C4)`，表名含空格/括号/引号时按 Excel 规则加单引号并双写内部引号，找不到对应 ANOVA 表就退回数值），相关表（`CORRELATIONS`）的 `Sig. (2-tailed)` 按 `t = r·√((N-2)/(1-r²))` 写成 `_xlfn.T.DIST.2T(ABS(<r>*SQRT((<N>-2)/(1-<r>^2))),<N>-2)`（r 与 N 就在同一列，对角线 r=1 无 Sig. 不写）；非参数检验的 `Test Statistics` 是竖排（统计量/df/Asymp. Sig. 各占一行），卡方类写 `_xlfn.CHISQ.DIST.RT(χ², df)`，Wilcoxon/ Mann-Whitney 的 Z 写 `2*(1-_xlfn.NORM.S.DIST(ABS(Z),TRUE))`，只有 `Asymp. Sig.` 没印统计量的（二项、游程、K-S）不写；Model Summary 的 R、R Square、Adjusted R Square 按 `1 - SSres/SStot`、`SQRT(...)`、`1-(1-R²)(n-1)/(n-p-1)` 写跨表公式，n-1 与 n-p-1 直接取 ANOVA 表的两个 df；每个公式带打印值作为缓存结果，改输入单元格才重算；均数、标准差无法从表内重算，仍是数值，需要重算时勾选「附带原始数据页」附一张隐藏的个案表；每张表的标题栏还有「单独导出…」，只把这一张表写进 .docx/.xlsx（文件名后缀决定格式，请求里带该表的 id；指定的表已经不在了会直接报错，不会退化成导出全部）；每个图条目的标题栏也有同样的「单独导出…」（导出范围只含这张图：Word 是一条内嵌图片段落、不包空表，Excel 里图占独立工作表并锚在 A1），agent 侧用 `pspp_export_office` 的 `items` 传条目 id，表格与图表都认；导出对话框的「写入 Excel 公式」勾选（默认开）可以关掉全部公式，得到纯数字表格；「附带原始数据页」（默认关）会把当前个案写成一张 `state="hidden"` 的工作表附在末尾（表头是变量名，最多 2 万行；缺失值那一格整格不写，所以 `COUNTA` 数出来的有效值个数与表里的 N 一致），报告里没打印的量可以用 `AVERAGE`/`STDEV.S` 自己算，含敏感数据时不要勾；图表以 `oneCellAnchor` 锚定在表格首格，表格上方预留空行/行高，图片不会压住数据；配对规则同 Word，配对不上的图单独进「图表」工作表；同一张图在两种文件里尺寸一致（像素 ÷ 96 dpi，封顶 14 cm）；表注写在矩阵下方并跨列合并 |
 | 导出表格为 CSV… | 只导表格，不含图 |
 
-**在「文件」面板里直接打开（file resource）**：右侧栏页签类型注册了文件资源模式 `*.sav *.por *.sys *.dta`，优先级 `extension`，并用 `canOpen` 只接受这些扩展名。在左侧「文件」树里点这类文件时，DSH 的文件资源地址（`dsh-resource://file/session/<会话>/<路径>` 或 `absolute/`）由本插件认领，直接在该会话的右侧栏打开一个统计分析页签，正文读取地址里的路径并在独立工作区 `file-<hash>` 里加载；不再有中转标签页，也不会转交给别的面板。同一份文件重复打开会命中同一个资源页签并重新聚焦。工作区已有数据集时只恢复、不重开，改过没保存的数据不会被磁盘上的原文件覆盖。
+**在「文件」面板里直接打开（file resource）**：右侧栏页签类型用整地址 pattern `dsh-resource://file/**/*.{sav,por,sys,dta}{,\?(**),#(**)}` 认领文件资源（优先级 `extension`；DSH 路由按 pattern 长度选候选，整地址模式 57 字符，不会被更宽的 22 字符 `dsh-resource://file/**` 压过；尾部 `{,\?(**),#(**)}` 覆盖带 `?query` 与 `#hash` 的地址，`\?` 在 glob 里是字面量问号），并用 `canOpen` 再按扩展名过滤（`decodeResourceFile` 先截掉 `[?#]` 后缀），只接受 `.sav/.por/.sys/.dta`（不区分大小写）。在左侧「文件」树里点这类文件时，DSH 的文件资源地址（`dsh-resource://file/session/<会话>/<路径>` 或 `absolute/`）由本插件认领，直接在该会话的右侧栏打开一个统计分析页签，正文读取地址里的路径并在独立工作区 `file-<hash>` 里加载；不再有中转标签页，也不会转交给别的面板。同一份文件重复打开会命中同一个资源页签并重新聚焦。工作区已有数据集时只恢复、不重开，改过没保存的数据不会被磁盘上的原文件覆盖。
 
 `csv` / `xlsx` / `ods` / `txt` **故意不接管**：这类文件用户经常只想当文本或表格看一眼，抢过来会让人没法用别的查看器；想导入分析时，面板自己的「打开数据…」和拖放都支持它们。要改接管名单，改 `client.js` 里的 `DATA_VIEWER_EXTS` 即可（后续会做成插件设置项）。
 
@@ -456,7 +458,8 @@ SVG 尺寸 560×360，字体 Noto Sans CJK SC，中文标签正常。图表文�
 
 - **运行语法**：跑语法视图里的内容（`Ctrl+Enter` 同效）。
 - **清除输出**：清空输出视图与目录树（不动数据）。
-- **关于 PSPP 分析**：提示"内置 PSPP 引擎 + SPSS 风格工作台；统计过程由 PSPP 执行"。
+- **设置 → 反馈…**：打开反馈对话框 —— 「新建 Issue」「查看已有问题」两个 GitHub 链接（新标签页打开）、可复制的诊断信息（版本、引擎版本与来源、系统平台、界面语言、数据目录 `~/.dsh/analytics`）；不会自动上传任何数据，只有点「复制诊断信息」才写入剪贴板。
+- **设置 → 关于本插件…** / **帮助 → 关于 PSPP 分析**：打开同一个关于对话框 —— 版本、引擎、数据目录、许可证说明；「安装与更新」区给出 npm 安装/更新命令 `dsh plugin --profile web add dsh-analytics-pspp@latest`（带复制；安装或更新都跑这一条，附 profile 名与关开插件提示；从 GitHub 源码安装不带内置引擎，所以不提供）；「链接」区列出插件市场（dshmarket）、GitHub 仓库、npm 包、Releases 与问题反馈；底部「检查更新」复用 `api/update`，结果用 toast 显示。
 
 ---
 

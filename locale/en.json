@@ -2,7 +2,7 @@
   "meta": {
     "title": "Analytics",
     "description": "dsh-analytics-pspp: an SPSS-style statistics workbench backed by a bundled GNU PSPP engine — data view, variable view, syntax, output viewer, analysis dialogs, and agent-readable datasets.",
-    "count": 2133
+    "count": 2158
   },
   "strings": {
     " 个个案": " cases",
@@ -83,6 +83,8 @@
     "一般线性模型（单变量）": "General Linear Model (Univariate)",
     "三线表": "Three-line",
     "三线表（SPSS 默认）": "Three-line (SPSS default)",
+    "上传失败：{0}": "Upload failed: {0}",
+    "上传没有返回文件路径": "The upload returned no file path",
     "上传的数据不是有效的 base64：请重新拖入文件": "The uploaded data is not valid base64: drop the file again",
     "上传需要文件名": "The upload needs a file name",
     "上级路径里有一段是文件": "One of the parent path segments is a file",
@@ -174,7 +176,6 @@
     "关闭数据集": "Close Dataset",
     "关闭这个数据集": "Close this dataset",
     "内置": "Bundled",
-    "内置 PSPP 引擎 + SPSS 风格工作台；统计过程由 PSPP 执行。": "Bundled PSPP engine with an SPSS-style workbench; PSPP runs the statistical procedures.",
     "写入": "Write",
     "写入 Excel 公式（仅 .xlsx）": "Write Excel formulas (.xlsx only)",
     "出错后引擎停止了后面的语句，下面的结果可能不完整": "The engine stopped after the error, so the results below may be incomplete",
@@ -258,6 +259,7 @@
     "变量（至少 3 个）": "Variables (at least 3)",
     "变量（至少 3 个，均为二分类）": "Variables (at least 3, all binary)",
     "另存为…": "Save As…",
+    "只支持 .sav / .por / .sys / .dta 数据文件": "Only .sav / .por / .sys / .dta data files are supported",
     "只把这一张图导成 .docx 或 .xlsx（Word 里是内嵌图片，Excel 里图占独立工作表）": "Export just this chart to .docx or .xlsx (an inline picture in Word, its own sheet in Excel)",
     "只把这一张表导成 .docx 或 .xlsx（按文件名后缀决定格式）": "Export just this table to .docx or .xlsx (the file extension picks the format)",
     "只显示前 200 行": "Show only the first 200 rows",
@@ -1993,6 +1995,7 @@
     "例如 /mnt/data/bundle": "for example /mnt/data/bundle",
     "把工作数据文件（data.sav）也复制进去": "Also copy the working data file (data.sav)",
     "包里是：README（怎么重跑）、dataset.json（变量字典与每次运行）、syntax/（引擎真正收到的语法）、log.txt；勾上数据文件后整包可以原样重跑。": "The bundle holds README (how to rerun), dataset.json (dictionary and every run), syntax/ (the syntax the engine actually received) and log.txt; with the data file checked the bundle runs as is.",
+    "正在上传数据文件…": "Uploading data file…",
     "正在写入…": "Writing…",
     "导出": "Export",
     "打开示例数据…": "Open sample data…",
@@ -2137,6 +2140,28 @@
     "不能写到 {0}：导出 CSV 只能写成 .csv 或 .txt 文件": "Cannot write to {0}: CSV export can only write .csv or .txt files",
     "不能写到 {0}：只能写 {1} 这类文本文件（.sav 请用「保存数据」，.docx/.xlsx/.pdf 请用导出）": "Cannot write to {0}: only text files such as {1} can be written (use \"Save Data\" for .sav, and Export for .docx/.xlsx/.pdf)",
     "不能写到 {0}：转换失败：只能转换成 {1} 文件": "Cannot write to {0}: conversion failed: can only convert to {1} files",
-    "后台保存失败（{0}）：{1} — {2}": "Background save failed ({0}): {1} — {2}"
+    "后台保存失败（{0}）：{1} — {2}": "Background save failed ({0}): {1} — {2}",
+    "反馈…": "Feedback…",
+    "反馈": "Feedback",
+    "遇到问题或有功能建议，请在 GitHub 上反馈。把诊断信息贴进 Issue，能更快定位。": "Found a problem or have a suggestion? Report it on GitHub. Pasting the diagnostics into the issue helps us pinpoint it faster.",
+    "新建 Issue": "New issue",
+    "查看已有问题": "Existing issues",
+    "诊断信息": "Diagnostics",
+    "复制诊断信息": "Copy diagnostics",
+    "不会自动上传任何数据；诊断信息只在你点「复制诊断信息」后进入剪贴板。": "Nothing is uploaded automatically; the diagnostics only reach your clipboard after you click \"Copy diagnostics\".",
+    "引擎版本：{0}": "Engine version: {0}",
+    "系统平台：{0}": "Platform: {0}",
+    "界面语言：{0}": "Interface language: {0}",
+    "安装与更新": "Install and update",
+    "链接": "Links",
+    "插件市场": "Plugin marketplace",
+    "GitHub 仓库": "GitHub repository",
+    "npm 包": "npm package",
+    "问题反馈": "Issue tracker",
+    "检查更新": "Check for updates",
+    "安装或更新都跑这一条；命令里的 web 是默认 profile，如果你的 profile 不叫 web（例如桌面端是 desktop），把它换掉。装完在「设置 → 插件 → dsh-analytics-pspp」关一次再开。": "Use this same command to install or update; the web in it is the default profile — if your profile is not called web (for example the desktop app uses desktop), replace it. After installing, switch dsh-analytics-pspp off and on again in Settings → Plugins.",
+    "已运行第 {0} 条建议：{1}": "Ran suggestion {0}: {1}",
+    "照这条建议的参数跑一次；参数由宿主按当前数据重算": "Run this suggestion's parameters; the host recomputes them from the current data",
+    "临近点": "Nearby points"
   }
 }

@@ -263,6 +263,26 @@ check('every dictionary entry is still referenced by shipped code', () => {
   assert.deepEqual(dead, [], `entries nothing references: ${dead.slice(0, 5).join(' | ')}`)
 })
 
+check('every tr literal in the panel has an english entry', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+  const source = readFileSync(join(root, 'client.js'), 'utf8')
+  const strings = dictionaryFor('en')
+  // translateOne leaves strings without Han characters untouched, so tr('MIT License …')
+  // needs no entry; every literal that carries Chinese must resolve in the dictionary.
+  const missing = []
+  const seen = new Set()
+  const pattern = /\btr\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")/g
+  let match
+  while ((match = pattern.exec(source))) {
+    const raw = match[1] !== undefined ? match[1] : match[2]
+    const key = raw.replace(/\\(['"\\])/g, '$1').replace(/\\n/g, '\n').replace(/\\t/g, '\t')
+    if (!/[\u4e00-\u9fff]/.test(key) || seen.has(key)) continue
+    seen.add(key)
+    if (!Object.prototype.hasOwnProperty.call(strings, key)) missing.push(key)
+  }
+  assert.deepEqual(missing, [], `tr literals with no english entry: ${missing.slice(0, 5).join(' | ')}`)
+})
+
 console.log()
 if (process.exitCode) console.log(`${checks} checks passed, some failed`)
 else console.log(`${checks} checks passed`)

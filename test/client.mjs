@@ -60,6 +60,7 @@ function makeContext() {
   const rightService = {
     registerCloseHandler() { return () => {} },
   }
+  const effects = []
   const services = {
     sidebarRightTabs: {
       register(definition) { registered.tabs.push(definition); return () => {} },
@@ -99,10 +100,15 @@ function makeContext() {
     ...services,
     get: (name) => services[name],
     inject(deps, run) { run(ctx); return () => {} },
-    effect(run) { const off = run(); return () => { if (typeof off === 'function') off() } },
+    effect(run) {
+      const off = run()
+      if (typeof off === 'function') effects.push(off)
+      return () => { if (typeof off === 'function') off() }
+    },
     on() { return () => {} },
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   }
+  Object.defineProperty(ctx, '__testEffects', { value: effects })
   return ctx
 }
 
@@ -119,7 +125,7 @@ assert.equal(registered.tabs[0].id, 'dsh-analytics-pspp')
 assert.equal(registered.tabs[0].kind, 'analytics')
 assert.equal(registered.tabs[0].multiple, true, 'each open gets its own tab')
 assert.equal(registered.tabs[0].keepMounted, true, 'switching tabs keeps the workbench state')
-assert.deepEqual(registered.tabs[0].patterns, ['*.sav', '*.por', '*.sys', '*.dta'])
+assert.deepEqual(registered.tabs[0].patterns, ['dsh-resource://file/**/*.{sav,por,sys,dta}{,\\?(**),#(**)}'])
 assert.equal(typeof registered.tabs[0].canOpen, 'function')
 assert.equal(registered.tabs[0].canOpen('dsh-resource://file/session/s1/data.sav'), true)
 assert.equal(registered.tabs[0].canOpen('dsh-resource://file/session/s1/readme.md'), false)
@@ -300,6 +306,388 @@ const tabDefinition = registered.tabs[0]
 assert.equal(typeof tabDefinition.guide[0].title, 'function')
 assert.equal(tabDefinition.guide[0].title(), '统计分析')
 assert.equal(tabDefinition.title('dsh-resource://file/session/s1/%E6%95%B0%E6%8D%AE.sav'), '数据.sav')
+
+// The right-sidebar router ranks candidates by pattern length. dsh-better-sidebar
+// claims every file with its 22-character `dsh-resource://file/**`, so the
+// analytics type needs a longer whole-address pattern for data files to win.
+// The host tests whole-address patterns with picomatch {nocase:true,dot:true}
+// (dsh-client-ui-sidebar-right matcherFor). This model reproduces the syntax
+// the plugin relies on: **, *, ?, braces, escaped \\? and the (**) extglob.
+{
+  function expandBraces(pattern) {
+    const match = /\{([^{}]+)\}/.exec(pattern)
+    if (!match) return [pattern]
+    const before = pattern.slice(0, match.index)
+    const after = pattern.slice(match.index + match[0].length)
+    return match[1].split(',').flatMap((part) => expandBraces(before + part + after))
+  }
+  function globToRegExp(glob) {
+    let out = ''
+    const escapeLiteral = (char) => '\\^$.*+?()[]{}|'.includes(char) ? '\\' + char : char
+    for (let index = 0; index < glob.length; index += 1) {
+      const char = glob[index]
+      if (char === '\\' && index + 1 < glob.length) {
+        index += 1
+        out += escapeLiteral(glob[index])
+      } else if (char === '(' && glob.slice(index, index + 4) === '(**)') {
+        out += '.*'
+        index += 3
+      } else if (char === '*') {
+        if (glob[index + 1] === '*') {
+          index += 1
+          if (glob[index + 1] === '/') { index += 1; out += '(?:.*/)?' }
+          else out += '.*'
+        } else out += '[^/]*'
+      } else if (char === '?') out += '[^/]'
+      else out += escapeLiteral(char)
+    }
+    return new RegExp('^' + out + '$', 'i')
+  }
+  function hostPatternMatches(pattern, address) {
+    const whole = pattern.includes(':')
+    let candidate = address
+    if (!whole) {
+      try { candidate = new URL(address).pathname } catch { return false }
+      candidate = candidate.slice(candidate.lastIndexOf('/') + 1)
+    }
+    return expandBraces(pattern).some((expanded) => globToRegExp(expanded).test(candidate))
+  }
+  function bestPatternLength(patterns, address) {
+    let best = -1
+    for (const pattern of patterns) {
+      if (hostPatternMatches(pattern, address)) best = Math.max(best, pattern.length)
+    }
+    return best
+  }
+  const analyticsPatterns = registered.tabs[0].patterns
+  const betterSidebarPatterns = ['dsh-resource://file/**']
+  for (const pattern of analyticsPatterns) {
+    assert.ok(pattern.length > betterSidebarPatterns[0].length, `analytics pattern must outrank better-sidebar: ${pattern}`)
+  }
+  const dataAddresses = [
+    'dsh-resource://file/session/s1/data.sav',
+    'dsh-resource://file/session/s1/nested/dir/%E7%AC%AC7%E9%A2%98_%E7%9B%B8%E5%85%B3%E4%B8%8E%E7%BA%BF%E6%80%A7%E5%9B%9E%E5%BD%92.SAV',
+    'dsh-resource://file/absolute/home/me/~/nested/x.por',
+    'dsh-resource://file/absolute/C:/Users/%E7%94%A8%E6%88%B7/Desktop/y.sys',
+    'dsh-resource://file/session/s1/nested/z.dta',
+    'dsh-resource://file/session/s1/data.sav?x=1',
+    'dsh-resource://file/session/s1/data.sav#L1',
+    'dsh-resource://file/session/s1/data.sav?path=a/b#L2',
+    'dsh-resource://file/session/s1/data.SAV?x=1#L1',
+  ]
+  for (const address of dataAddresses) {
+    const analytics = bestPatternLength(analyticsPatterns, address)
+    const betterSidebar = bestPatternLength(betterSidebarPatterns, address)
+    assert.ok(analytics > betterSidebar, `analytics must outrank better-sidebar for ${address} (${analytics} vs ${betterSidebar})`)
+    assert.equal(tabDefinition.canOpen(address), true, `canOpen accepts ${address}`)
+  }
+  const nonDataAddresses = [
+    'dsh-resource://file/session/s1/readme.md',
+    'dsh-resource://file/session/s1/data.sav.bak',
+    'dsh-resource://file/session/s1/data.sav/readme.md',
+    'dsh-resource://file/session/s1/notes.txt',
+    'dsh-resource://file/absolute/home/me/data.csv',
+    'dsh-resource://other/session/s1/data.sav',
+    'dsh-resource://file/session/s1/data.sav.bak?x=1',
+    'dsh-resource://file/session/s1/data.sav/readme.md?x=1',
+    'dsh-resource://file/session/s1/readme.md?x=1',
+  ]
+  for (const address of nonDataAddresses) {
+    assert.equal(bestPatternLength(analyticsPatterns, address), -1, `analytics patterns must not match ${address}`)
+    assert.equal(tabDefinition.canOpen(address), false, `canOpen rejects ${address}`)
+  }
+}
+
+// A browser drop of a data file anywhere in the right sidebar opens an analytics
+// tab: the host has no OS-file-drop-to-tab path, and the panel's own onDrop only
+// covers an open .ap-root panel. File drags are claimed in the capture phase so
+// the tab bar's own onDragOver/onDrop (preventDefault + stopPropagation) cannot
+// swallow a drop aimed at the right sidebar.
+{
+  const dropService = ctx.get('sidebarRight')
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const savedOpenResource = dropService.openResource
+  const savedMounted = dropService.mounted
+  const uploads = []
+  const opened = []
+  let uploadMode = 'ok'
+  window.fetch = async (url, options) => {
+    const target = String(url)
+    if (target.includes('api/upload')) {
+      const body = JSON.parse(String(options?.body ?? '{}'))
+      uploads.push(body)
+      if (uploadMode === 'error') {
+        return { ok: false, status: 500, text: async () => JSON.stringify({ ok: false, error: '磁盘已满' }) }
+      }
+      if (uploadMode === 'no-path') {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, result: { name: body.name } }) }
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ok: true, result: { path: '/work/uploads/1234567890-' + body.name, name: body.name, bytes: 5 } }),
+      }
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, state: {} }) }
+  }
+  globalThis.fetch = window.fetch
+  dropService.openResource = (address, options) => { opened.push({ address, options }) }
+  dropService.mounted = { getSnapshot: () => 'session-mounted' }
+
+  const rightbar = window.document.createElement('div')
+  rightbar.setAttribute('data-sidebar-right-session', 'session-drop')
+  const zone = window.document.createElement('div')
+  rightbar.appendChild(zone)
+  const mid = window.document.createElement('div')
+  const midZone = window.document.createElement('div')
+  mid.appendChild(midZone)
+  rightbar.appendChild(mid)
+  let midSawDrop = 0
+  let midSawDragOver = 0
+  mid.addEventListener('dragover', (event) => { midSawDragOver += 1; event.preventDefault(); event.stopPropagation() })
+  mid.addEventListener('drop', (event) => { midSawDrop += 1; event.preventDefault(); event.stopPropagation() })
+  const apRoot = window.document.createElement('div')
+  apRoot.className = 'ap-root'
+  const apInner = window.document.createElement('div')
+  apRoot.appendChild(apInner)
+  rightbar.appendChild(apRoot)
+
+  const panelOnly = window.document.createElement('div')
+  panelOnly.setAttribute('data-sidebar-right-panel', 'push')
+  const panelZone = window.document.createElement('div')
+  panelOnly.appendChild(panelZone)
+  const colOnly = window.document.createElement('div')
+  colOnly.setAttribute('data-rightbar-col', '')
+  const colZone = window.document.createElement('div')
+  colOnly.appendChild(colZone)
+
+  const anchor = window.document.createElement('a')
+  anchor.href = '#target'
+  const input = window.document.createElement('input')
+  const editable = window.document.createElement('div')
+  editable.setAttribute('contenteditable', 'true')
+  const filesPage = window.document.createElement('div')
+  filesPage.setAttribute('data-files-page', '')
+  const filesPageInner = window.document.createElement('div')
+  filesPage.appendChild(filesPageInner)
+  const filesNavigator = window.document.createElement('div')
+  filesNavigator.setAttribute('data-files-navigator', 'pane')
+  const filesNavigatorInner = window.document.createElement('div')
+  filesNavigator.appendChild(filesNavigatorInner)
+  const sidebarFiles = window.document.createElement('div')
+  sidebarFiles.setAttribute('data-sidebar-surface', 'files')
+  const sidebarFilesInner = window.document.createElement('div')
+  sidebarFiles.appendChild(sidebarFilesInner)
+  rightbar.append(anchor, input, editable, filesPage, filesNavigator, sidebarFiles)
+
+  const outside = window.document.createElement('div')
+  window.document.body.append(rightbar, panelOnly, colOnly, outside)
+
+  const makeFile = (name, text = 'hello') => ({
+    name,
+    async arrayBuffer() { return Uint8Array.from(Buffer.from(text)).buffer },
+  })
+  const dropEvent = (type, files, types = ['Files']) => {
+    const event = new window.Event(type, { bubbles: true, cancelable: true })
+    const transfer = { files, types, dropEffect: 'none', items: [] }
+    Object.defineProperty(event, 'dataTransfer', { value: transfer })
+    return { event, transfer }
+  }
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 30))
+  const toastText = () => window.document.querySelector('.ap-drop-toast')?.textContent ?? ''
+  try {
+    const provisional = dropEvent('dragover', [])
+    zone.dispatchEvent(provisional.event)
+    assert.equal(provisional.event.defaultPrevented, true, 'a real OS file drag over the right bar is accepted even with no files yet')
+    assert.equal(provisional.transfer.dropEffect, 'copy', 'dragover promises a copy')
+
+    const over = dropEvent('dragover', [makeFile('第7题_相关与线性回归.sav')])
+    zone.dispatchEvent(over.event)
+    assert.equal(over.event.defaultPrevented, true, 'dragover inside the right bar accepts a data file')
+    assert.equal(over.transfer.dropEffect, 'copy', 'dragover sets dropEffect=copy')
+    assert.equal(uploads.length, 0, 'dragover only advertises the drop')
+
+    const txtOver = dropEvent('dragover', [makeFile('notes.txt')])
+    zone.dispatchEvent(txtOver.event)
+    assert.equal(txtOver.event.defaultPrevented, true, 'dragover does not promise extension filtering: any file drag is accepted')
+    assert.equal(txtOver.transfer.dropEffect, 'copy', 'a non-data file drag still gets the copy cursor')
+    assert.equal(uploads.length, 0)
+
+    const textDragOver = dropEvent('dragover', [], ['text/plain'])
+    zone.dispatchEvent(textDragOver.event)
+    assert.equal(textDragOver.event.defaultPrevented, false, 'a text drag is not a file drag and is left alone')
+    assert.equal(textDragOver.transfer.dropEffect, 'none')
+    const emptyDragOver = dropEvent('dragover', [], [])
+    zone.dispatchEvent(emptyDragOver.event)
+    assert.equal(emptyDragOver.event.defaultPrevented, false, 'a drag with no types is left alone')
+
+    const drop = dropEvent('drop', [makeFile('第7题_相关与线性回归.sav', 'hello')])
+    midZone.dispatchEvent(drop.event)
+    assert.equal(drop.event.defaultPrevented, true, 'drop inside the right bar is claimed')
+    assert.equal(midSawDrop, 0, 'the claimed drop is stopped before an intermediate stopPropagation handler')
+    await flush()
+    assert.equal(uploads.length, 1, 'the dropped file was uploaded once')
+    assert.equal(uploads[0].sessionId, 'session-drop', 'upload targets the right bar session')
+    assert.equal(uploads[0].name, '第7题_相关与线性回归.sav')
+    assert.equal(Buffer.from(uploads[0].data, 'base64').toString('utf8'), 'hello', 'the bytes travel through api/upload')
+    assert.equal(opened.length, 1, 'the uploaded copy is opened in an analytics tab')
+    assert.equal(opened[0].options?.kind, 'analytics', 'openResource names the analytics kind')
+    assert.equal(opened[0].options?.params?.title, '第7题_相关与线性回归.sav')
+    assert.match(opened[0].address, /^dsh-resource:\/\/file\/session\/session-drop\//, 'the tab uses a session file address')
+    assert.equal(decodeURIComponent(opened[0].address).endsWith('1234567890-第7题_相关与线性回归.sav'), true, 'the opened address points at the uploaded copy')
+    const toast = window.document.querySelector('.ap-drop-toast')
+    assert.ok(toast, 'the drop leaves a visible notice')
+    assert.match(toast.textContent, /已拖入 第7题_相关与线性回归\.sav/, 'the notice names the dropped file')
+
+    const midDragOver = dropEvent('dragover', [])
+    midZone.dispatchEvent(midDragOver.event)
+    assert.equal(midDragOver.event.defaultPrevented, true, 'dragover under an intermediate stopPropagation handler is still claimed')
+    assert.equal(midDragOver.transfer.dropEffect, 'copy')
+    assert.equal(midSawDragOver, 0, 'the intermediate dragover handler never sees the claimed event')
+
+    const txtDrop = dropEvent('drop', [makeFile('notes.txt')])
+    zone.dispatchEvent(txtDrop.event)
+    await flush()
+    assert.equal(txtDrop.event.defaultPrevented, true, 'a non-data drop is prevented so the browser does not navigate')
+    assert.equal(uploads.length, 1, 'a non-data file is not uploaded')
+    assert.equal(opened.length, 1, 'a non-data file opens no tab')
+    assert.match(toastText(), /只支持 \.sav \/ \.por \/ \.sys \/ \.dta 数据文件/, 'a non-data drop explains which files are accepted')
+
+    const outsideDrop = dropEvent('drop', [makeFile('outside.sav')])
+    outside.dispatchEvent(outsideDrop.event)
+    await flush()
+    assert.equal(outsideDrop.event.defaultPrevented, false, 'a drop outside the right bar is not intercepted')
+    assert.equal(uploads.length, 1)
+    const outsideOver = dropEvent('dragover', [makeFile('outside.sav')])
+    outside.dispatchEvent(outsideOver.event)
+    assert.equal(outsideOver.event.defaultPrevented, false)
+    assert.equal(outsideOver.transfer.dropEffect, 'none')
+
+    const panelDrop = dropEvent('drop', [makeFile('panel.sav')])
+    apInner.dispatchEvent(panelDrop.event)
+    await flush()
+    assert.equal(panelDrop.event.defaultPrevented, false, 'the open panel keeps its own onDrop')
+    assert.equal(uploads.length, 1)
+
+    for (const [label, element] of [
+      ['anchor', anchor],
+      ['input', input],
+      ['contenteditable', editable],
+      ['data-files-page', filesPageInner],
+      ['data-files-navigator', filesNavigatorInner],
+      ['data-sidebar-surface="files"', sidebarFilesInner],
+    ]) {
+      const skipOver = dropEvent('dragover', [])
+      element.dispatchEvent(skipOver.event)
+      assert.equal(skipOver.event.defaultPrevented, false, label + ' inside the right bar is skipped on dragover')
+      const skipDrop = dropEvent('drop', [makeFile('skip.sav')])
+      element.dispatchEvent(skipDrop.event)
+      await flush()
+      assert.equal(skipDrop.event.defaultPrevented, false, label + ' inside the right bar is skipped on drop')
+      assert.equal(uploads.length, 1, label + ' drop does not upload')
+      assert.equal(opened.length, 1, label + ' drop opens no tab')
+    }
+
+    const upperDrop = dropEvent('drop', [makeFile('DATA.SAV')])
+    zone.dispatchEvent(upperDrop.event)
+    await flush()
+    assert.equal(upperDrop.event.defaultPrevented, true)
+    assert.equal(uploads.length, 2, 'an upper-case .SAV is accepted')
+    assert.equal(opened.length, 2, 'an upper-case .SAV opens a tab')
+
+    const multiDrop = dropEvent('drop', [makeFile('a.sav'), makeFile('b.por')])
+    zone.dispatchEvent(multiDrop.event)
+    await flush()
+    assert.equal(multiDrop.event.defaultPrevented, true)
+    assert.equal(uploads.length, 4, 'every data file in a multi-file drop is uploaded')
+    assert.deepEqual(uploads.slice(2).map((item) => item.name), ['a.sav', 'b.por'], 'files are uploaded in order')
+    assert.equal(opened.length, 4, 'every uploaded data file opens a tab')
+    assert.deepEqual(opened.slice(2).map((item) => item.options?.params?.title), ['a.sav', 'b.por'])
+
+    uploadMode = 'no-path'
+    const noPathDrop = dropEvent('drop', [makeFile('nopath.sav')])
+    zone.dispatchEvent(noPathDrop.event)
+    await flush()
+    assert.equal(noPathDrop.event.defaultPrevented, true)
+    assert.equal(uploads.length, 5, 'the upload was attempted')
+    assert.equal(opened.length, 4, 'an upload without a path opens no tab')
+    assert.match(toastText(), /上传失败：上传没有返回文件路径/, 'a missing upload path shows a failure notice')
+
+    uploadMode = 'error'
+    const failedDrop = dropEvent('drop', [makeFile('fail.sav')])
+    zone.dispatchEvent(failedDrop.event)
+    await flush()
+    assert.equal(failedDrop.event.defaultPrevented, true)
+    assert.equal(uploads.length, 6)
+    assert.equal(opened.length, 4, 'a failed upload opens no tab')
+    assert.match(toastText(), /上传失败：磁盘已满/, 'an upload error shows the host message')
+    uploadMode = 'ok'
+
+    const panelOver = dropEvent('dragover', [])
+    panelZone.dispatchEvent(panelOver.event)
+    assert.equal(panelOver.event.defaultPrevented, true, 'data-sidebar-right-panel is a drop container')
+    const panelContainerDrop = dropEvent('drop', [makeFile('container.sav')])
+    panelZone.dispatchEvent(panelContainerDrop.event)
+    await flush()
+    assert.equal(panelContainerDrop.event.defaultPrevented, true)
+    assert.equal(uploads.length, 7)
+    assert.equal(uploads[6].sessionId, 'session-mounted', 'the mounted SnapshotStore supplies the session when the container has none')
+    assert.equal(opened.length, 5)
+
+    const colOver = dropEvent('dragover', [])
+    colZone.dispatchEvent(colOver.event)
+    assert.equal(colOver.event.defaultPrevented, true, 'data-rightbar-col is a drop container')
+    const colDrop = dropEvent('drop', [makeFile('column.por')])
+    colZone.dispatchEvent(colDrop.event)
+    await flush()
+    assert.equal(colDrop.event.defaultPrevented, true)
+    assert.equal(uploads.length, 8)
+    assert.equal(uploads[7].sessionId, 'session-mounted', 'the mounted fallback also serves data-rightbar-col')
+    assert.equal(opened.length, 6)
+
+    const preventedDrop = dropEvent('drop', [makeFile('blocked.sav')])
+    preventedDrop.event.preventDefault()
+    zone.dispatchEvent(preventedDrop.event)
+    await flush()
+    assert.equal(uploads.length, 8, 'an already-prevented drop is left alone')
+    assert.equal(opened.length, 6)
+    assert.equal(preventedDrop.event.cancelBubble, false, 'an already-prevented drop is not stopped again')
+
+    const openResourceFn = dropService.openResource
+    delete dropService.openResource
+    const noServiceDrop = dropEvent('drop', [makeFile('no-service.sav')])
+    zone.dispatchEvent(noServiceDrop.event)
+    await flush()
+    assert.equal(noServiceDrop.event.defaultPrevented, false, 'without sidebarRight the drop is not claimed')
+    assert.equal(uploads.length, 8)
+    dropService.openResource = openResourceFn
+
+    assert.ok(ctx.__testEffects.length >= 1, 'the drop listeners are installed through an effect')
+    for (const dispose of ctx.__testEffects.splice(0)) dispose()
+    const disposedOver = dropEvent('dragover', [makeFile('gone.sav')])
+    zone.dispatchEvent(disposedOver.event)
+    assert.equal(disposedOver.event.defaultPrevented, false, 'dispose removes the capture dragover listener')
+    const disposedDrop = dropEvent('drop', [makeFile('gone.sav')])
+    zone.dispatchEvent(disposedDrop.event)
+    await flush()
+    assert.equal(disposedDrop.event.defaultPrevented, false, 'dispose removes the capture drop listener')
+    assert.equal(uploads.length, 8, 'a drop after dispose is not uploaded')
+    assert.equal(opened.length, 6)
+  } finally {
+    if (savedOpenResource === undefined) delete dropService.openResource
+    else dropService.openResource = savedOpenResource
+    if (savedMounted === undefined) delete dropService.mounted
+    else dropService.mounted = savedMounted
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+    rightbar.remove()
+    panelOnly.remove()
+    colOnly.remove()
+    outside.remove()
+    window.document.querySelectorAll('.ap-drop-toast').forEach((node) => node.remove())
+  }
+}
 
 // The notice bar: present (and still a working panel) on another preset, absent
 // under the right one, and dismissible for good.
@@ -1203,6 +1591,262 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   assert.match(failed, /403/, 'the reason is carried through')
   await act(async () => { updateRoot.unmount() })
   delete globalThis.__updateAnswer
+}
+
+// 设置 → 反馈… / 关于本插件…：两个入口都开对话框，旧 toast 不再出现；
+// 反馈对话框给诊断信息与 GitHub 链接，复制走剪贴板；关于对话框给安装更新命令、
+// 5 个链接与检查更新。jsdom 不点链接，只断言属性。
+{
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const dlgHost = window.document.createElement('div')
+  window.document.body.appendChild(dlgHost)
+  const dlgRoot = createRoot(dlgHost)
+  const dlgState = {
+    id: 'session-dlg', version: '0.57.0',
+    engine: { version: '2.1.3', source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: null, items: [], importNotes: [], log: [], mrSets: [], splitBy: [],
+    history: { undo: 0, redo: 0 }, tableStyle: 'three-line', maxRows: null, maxExportRows: null,
+    locale: 'zh', signal: { id: 'session-dlg', items: 0 },
+  }
+  const fetchCalls = []
+  let updateDeferred = false
+  let finishUpdate = null
+  window.fetch = async (url) => {
+    const target = String(url)
+    fetchCalls.push(target)
+    if (target.includes('api/update')) {
+      if (updateDeferred) await new Promise((resolve) => { finishUpdate = resolve })
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ ok: true, current: '0.57.0', latest: '0.58.0', newer: true, url: 'https://example/release' }),
+      }
+    }
+    return {
+      ok: true, status: 200,
+      text: async () => JSON.stringify(target.includes('api/heartbeat') ? { ok: true, signal: dlgState.signal } : { ok: true, state: dlgState }),
+    }
+  }
+  globalThis.fetch = window.fetch
+  const savedClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+  const savedPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform')
+  let copied = null
+  let clipboardFail = null
+  Object.defineProperty(window.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text) => { if (clipboardFail) throw clipboardFail; copied = text } },
+  })
+  Object.defineProperty(window.navigator, 'platform', { configurable: true, value: 'Linux x86_64' })
+  try {
+    await act(async () => {
+      dlgRoot.render(React.createElement(registered.tabs[0].component, {
+        ...props, scope: { sessionId: 'session-dlg', cwd: '/tmp' }, tab: null,
+      }))
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    })
+    const openSetting = async (label) => {
+      const button = [...dlgHost.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '设置')
+      assert.ok(button, 'the menu bar has a 设置 menu')
+      await act(async () => { button.click(); await new Promise((resolve) => setTimeout(resolve, 30)) })
+      const pop = dlgHost.querySelector('.ap-menu-pop')
+      const item = [...pop.querySelectorAll('button')].find((node) => node.textContent.trim() === label)
+      assert.ok(item, 'the 设置 menu offers ' + label + ': ' + pop.textContent)
+      await act(async () => { item.click(); await new Promise((resolve) => setTimeout(resolve, 40)) })
+    }
+    const dialog = () => [...dlgHost.querySelectorAll('.ap-modal')].at(-1)
+    const pressEscape = async () => {
+      await act(async () => {
+        window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await new Promise((resolve) => setTimeout(resolve, 30))
+      })
+    }
+
+    // 反馈对话框
+    const callsBefore = fetchCalls.length
+    await openSetting('反馈…')
+    let dlg = dialog()
+    assert.ok(dlg, '反馈… opens a dialog')
+    assert.equal(dlg.querySelector('.ap-modal-title').textContent.trim(), '反馈')
+    assert.deepEqual([...dlg.querySelectorAll('.ap-modal-foot button')].map((node) => node.textContent.trim()), ['关闭'], 'the feedback dialog offers only one close button')
+    assert.equal(fetchCalls.length, callsBefore, 'opening the feedback dialog sends no request')
+    assert.match(dlg.textContent, /遇到问题或有功能建议，请在 GitHub 上反馈/)
+    assert.match(dlg.textContent, /不会自动上传任何数据/)
+    const feedbackLinks = [...dlg.querySelectorAll('a[href]')]
+    assert.equal(feedbackLinks.length, 2, 'the feedback dialog has two GitHub links')
+    assert.deepEqual(feedbackLinks.map((node) => node.getAttribute('href')), [
+      'https://github.com/qzhengpyuan/dsh-analytics/issues/new/choose',
+      'https://github.com/qzhengpyuan/dsh-analytics/issues',
+    ])
+    for (const link of feedbackLinks) {
+      assert.equal(link.getAttribute('target'), '_blank')
+      assert.equal(link.getAttribute('rel'), 'noopener noreferrer')
+    }
+    assert.deepEqual(feedbackLinks.map((node) => node.textContent.trim()), ['新建 Issue', '查看已有问题'])
+    assert.ok(window.document.activeElement === feedbackLinks[0], 'focus lands on the first link when the feedback dialog opens')
+    await act(async () => {
+      window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    assert.ok(dlg.contains(window.document.activeElement) && window.document.activeElement !== feedbackLinks[0], 'Shift+Tab wraps from the first link into the dialog controls')
+    const diag = dlg.querySelector('pre.ap-feedback-diag')
+    assert.ok(diag, 'the feedback dialog shows the diagnostics block')
+    const diagText = diag.textContent
+    assert.match(diagText, /版本 0\.57\.0/)
+    assert.match(diagText, /引擎版本：2\.1\.3/)
+    assert.match(diagText, /引擎来源：bundled/)
+    assert.match(diagText, /系统平台：Linux x86_64/)
+    assert.match(diagText, /界面语言：zh/)
+    assert.match(diagText, /数据目录：~\/\.dsh\/analytics/)
+    const copyDiag = [...dlg.querySelectorAll('button')].find((node) => node.textContent.trim() === '复制诊断信息')
+    assert.ok(copyDiag, 'the feedback dialog has 复制诊断信息')
+    await act(async () => { copyDiag.click(); await new Promise((resolve) => setTimeout(resolve, 30)) })
+    assert.equal(copied, diagText, 'copying writes the diagnostics to the clipboard')
+    assert.equal(dlgHost.querySelector('.ap-toast')?.textContent, '已复制到剪贴板')
+    assert.equal(fetchCalls.length, callsBefore, 'copying diagnostics sends no request')
+    clipboardFail = new Error('denied')
+    await act(async () => { copyDiag.click(); await new Promise((resolve) => setTimeout(resolve, 30)) })
+    assert.match(dlgHost.querySelector('.ap-toast')?.textContent ?? '', /复制失败：denied/)
+    clipboardFail = null
+    await pressEscape()
+    assert.equal(dlgHost.querySelectorAll('.ap-modal').length, 0, 'Escape closes the feedback dialog')
+
+    // 关于对话框
+    await openSetting('关于本插件…')
+    dlg = dialog()
+    assert.ok(dlg, '关于本插件… opens the about dialog')
+    assert.equal(dlg.querySelector('.ap-modal-title').textContent.trim(), '关于 PSPP 分析')
+    assert.deepEqual([...dlg.querySelectorAll('.ap-modal-foot button')].map((node) => node.textContent.trim()), ['检查更新', '关闭'], 'the about dialog offers the update and one close button, no cancel')
+    assert.equal((dlgHost.querySelector('.ap-toast')?.textContent ?? '').includes('内置 PSPP 引擎'), false, 'the old about toast is gone')
+    assert.match(dlg.textContent, /统计过程由内置 GNU PSPP 执行/)
+    const codes = [...dlg.querySelectorAll('.ap-about-code')].map((node) => node.textContent.trim())
+    assert.deepEqual(codes, ['dsh plugin --profile web add dsh-analytics-pspp@latest'])
+    assert.equal(dlg.textContent.includes('github:qzhengpyuan'), false, 'the source install command is gone')
+    assert.match(dlg.textContent, /安装或更新都跑这一条/)
+    const cmdButtons = [...dlg.querySelectorAll('.ap-about-cmd button')]
+    assert.equal(cmdButtons.length, 1)
+    copied = null
+    await act(async () => { cmdButtons[0].click(); await new Promise((resolve) => setTimeout(resolve, 30)) })
+    assert.equal(copied, codes[0], 'the install command copy button copies the latest command')
+    assert.equal(dlgHost.querySelector('.ap-toast')?.textContent, '已复制到剪贴板')
+    const aboutLinks = [...dlg.querySelectorAll('.ap-about-links a[href]')]
+    assert.deepEqual(aboutLinks.map((node) => node.getAttribute('href')), [
+      'https://dshmarket.com/p/qzhengpyuan/dsh-analytics',
+      'https://github.com/qzhengpyuan/dsh-analytics',
+      'https://www.npmjs.com/package/dsh-analytics-pspp',
+      'https://github.com/qzhengpyuan/dsh-analytics/releases',
+      'https://github.com/qzhengpyuan/dsh-analytics/issues',
+    ])
+    for (const link of aboutLinks) {
+      assert.equal(link.getAttribute('target'), '_blank')
+      assert.equal(link.getAttribute('rel'), 'noopener noreferrer')
+    }
+    assert.deepEqual(aboutLinks.map((node) => node.textContent.trim()), ['插件市场', 'GitHub 仓库', 'npm 包', 'Releases', '问题反馈'])
+    // 检查更新：请求期间按钮禁用，结果从 toast 出来（z-index 60 高于弹层 50）。
+    const updateButton = [...dlg.querySelectorAll('.ap-modal-foot button')].find((node) => node.textContent.trim() === '检查更新')
+    assert.ok(updateButton, 'the about dialog offers 检查更新')
+    updateDeferred = true
+    const updateCallsBefore = fetchCalls.filter((entry) => entry.includes('api/update')).length
+    await act(async () => { updateButton.click(); await new Promise((resolve) => setTimeout(resolve, 30)) })
+    assert.equal(updateButton.disabled, true, 'the button is disabled while the check is running')
+    assert.equal(updateButton.textContent.trim(), '正在检查更新…')
+    assert.equal(fetchCalls.filter((entry) => entry.includes('api/update')).length, updateCallsBefore + 1)
+    updateDeferred = false
+    await act(async () => { finishUpdate?.(); await new Promise((resolve) => setTimeout(resolve, 40)) })
+    assert.equal(updateButton.disabled, false, 'the button re-enables after the check')
+    assert.match(dlgHost.querySelector('.ap-toast')?.textContent ?? '', /有新版本 0\.58\.0/)
+    // 链接也进焦点环：Tab 从最后一个可聚焦控件回到第一个。
+    const focusables = [...dlg.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]:not([tabindex="-1"])')]
+    assert.ok(focusables.some((node) => node.matches('a[href]')), 'the links are part of the focus ring')
+    focusables.at(-1).focus()
+    await act(async () => {
+      window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    assert.ok(window.document.activeElement === focusables[0], 'Tab wraps onto the first control in the about dialog')
+    await pressEscape()
+    assert.equal(dlgHost.querySelectorAll('.ap-modal').length, 0, 'Escape closes the about dialog')
+  } finally {
+    if (savedPlatform) Object.defineProperty(window.navigator, 'platform', savedPlatform)
+    else delete window.navigator.platform
+    if (savedClipboard) Object.defineProperty(window.navigator, 'clipboard', savedClipboard)
+    else delete window.navigator.clipboard
+    await act(async () => { dlgRoot.unmount() })
+    dlgHost.remove()
+    window.fetch = savedWindowFetch
+    globalThis.fetch = savedGlobalFetch
+  }
+}
+
+// 英文界面下 设置 → Feedback… / About this plugin… 也必须全英文，不留中文或全角标点。
+{
+  const savedWindowFetch2 = window.fetch
+  const savedGlobalFetch2 = globalThis.fetch
+  const enHost = window.document.createElement('div')
+  window.document.body.appendChild(enHost)
+  const enRoot = createRoot(enHost)
+  const dict = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8')).strings
+  const enState = {
+    id: 'session-fb-en', version: '0.57.0',
+    engine: { version: '2.1.3', source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: null, items: [], importNotes: [], log: [], mrSets: [], splitBy: [],
+    history: { undo: 0, redo: 0 }, tableStyle: 'three-line', maxRows: null, maxExportRows: null,
+    locale: 'en', signal: { id: 'session-fb-en', items: 0 },
+  }
+  window.fetch = async (url) => {
+    const target = String(url)
+    if (target.includes('api/locale')) {
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, locale: 'en', strings: dict }) }
+    }
+    return {
+      ok: true, status: 200,
+      text: async () => JSON.stringify(target.includes('api/heartbeat') ? { ok: true, signal: enState.signal } : { ok: true, state: enState }),
+    }
+  }
+  globalThis.fetch = window.fetch
+  try {
+    await act(async () => {
+      enRoot.render(React.createElement(registered.tabs[0].component, {
+        ...props, scope: { sessionId: 'session-fb-en', cwd: '/tmp' }, tab: null,
+      }))
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    })
+    const settings = [...enHost.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === 'Settings')
+    assert.ok(settings, 'the menu bar is English')
+    const openEn = async (label) => {
+      await act(async () => { settings.click(); await new Promise((resolve) => setTimeout(resolve, 30)) })
+      const pop = enHost.querySelector('.ap-menu-pop')
+      const item = [...pop.querySelectorAll('button')].find((node) => node.textContent.trim() === label)
+      assert.ok(item, 'Settings offers ' + label + ': ' + pop.textContent)
+      await act(async () => { item.click(); await new Promise((resolve) => setTimeout(resolve, 40)) })
+      return [...enHost.querySelectorAll('.ap-modal')].at(-1)
+    }
+    const closeEn = async (dlg) => {
+      const close = [...dlg.querySelectorAll('.ap-modal-foot button')].find((node) => node.textContent.trim() === 'Close')
+      assert.ok(close, 'the dialog offers Close')
+      await act(async () => { close.click(); await new Promise((resolve) => setTimeout(resolve, 30)) })
+    }
+    let dlg = await openEn('Feedback…')
+    assert.equal(dlg.querySelector('.ap-modal-title').textContent.trim(), 'Feedback')
+    assert.match(dlg.textContent, /Report it on GitHub/)
+    assert.match(dlg.textContent, /Copy diagnostics/)
+    assert.equal(/[\u4e00-\u9fff]/.test(dlg.textContent), false, 'feedback dialog is English: ' + dlg.textContent.slice(0, 300))
+    assert.equal(/[（）「」，。；：]/.test(dlg.textContent), false, 'feedback dialog leaves no full-width punctuation')
+    await closeEn(dlg)
+    dlg = await openEn('About this plugin…')
+    assert.equal(dlg.querySelector('.ap-modal-title').textContent.trim(), 'About PSPP analysis')
+    assert.match(dlg.textContent, /Install and update/)
+    assert.match(dlg.textContent, /Links/)
+    assert.match(dlg.textContent, /Plugin marketplace/)
+    assert.match(dlg.textContent, /Check for updates/)
+    assert.equal(/[\u4e00-\u9fff]/.test(dlg.textContent), false, 'about dialog is English: ' + dlg.textContent.slice(0, 300))
+    assert.equal(/[（）「」，。；：]/.test(dlg.textContent), false, 'about dialog leaves no full-width punctuation')
+    await closeEn(dlg)
+  } finally {
+    await act(async () => { enRoot.unmount() })
+    enHost.remove()
+    window.fetch = savedWindowFetch2
+    globalThis.fetch = savedGlobalFetch2
+  }
 }
 
 // Help → 打开示例数据…：新装好插件的人不用先找数据；这里钉住「点了会请求、
@@ -5274,7 +5918,7 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   pop = await openMenu('帮助')
   await clickExact(pop, '关于 PSPP 分析')
   dialog = modals().at(-1)
-  const focusables = [...dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])')]
+  const focusables = [...dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]:not([tabindex="-1"])')]
   assert.ok(focusables.length > 1, 'the about dialog has focusable controls')
   focusables[focusables.length - 1].focus()
   await act(async () => {
@@ -5480,6 +6124,7 @@ assert.match(clientSource, /--ap-field:\s*var\(--ap-panel\)/)
 assert.match(clientSource, /--ap-border:\s*var\(--ap-line-2\)/)
 assert.match(clientSource, /\.ap-error\s*\{\s*color:var\(--ap-danger\)/)
 assert.match(clientSource, /\.ap-btn\s*\{/)
+assert.match(clientSource, /\.ap-link:focus-visible\s*\{[^}]*outline/)
 assert.match(clientSource, /\.ap-textarea\s*\{/)
 assert.match(clientSource, /\.ap-settings-ok\s*\{\s*color:\s*var\(--ap-ok\)/)
 assert.doesNotMatch(clientSource, /#e0b4b4|#fdf3f3/, 'the settings problem box no longer hard-codes light colours')
@@ -5493,6 +6138,8 @@ const enStrings = JSON.parse(readFileSync(join(root, 'locale/en.json'), 'utf8'))
 const oldTruncatedNotice = '数据视图按「数据视图最多载入个案数」只载入了前 {0} 例（设置 → 统计分析 可改）。分析、保存与导出仍在完整数据上跑。'
 const newTruncatedNotice = '数据视图按「数据视图最多载入个案数」只载入了前 {0} 例（设置 → 选项… 可改）。分析、保存与导出仍在完整数据上跑。'
 assert.equal(typeof enStrings[oldTruncatedNotice], 'undefined', 'the stale settings-page notice is gone from the dictionary')
+assert.equal(/内置 PSPP 引擎 \+ SPSS 风格工作台/.test(clientSource), false, 'the settings about item no longer shows a one-line toast')
+assert.equal(typeof enStrings['内置 PSPP 引擎 + SPSS 风格工作台；统计过程由 PSPP 执行。'], 'undefined', 'the old about toast string is gone from the dictionary')
 assert.match(enStrings[newTruncatedNotice], /Settings → Options…/, 'the english notice names the real menu item')
 for (const key of ['操作', '运行中…', '让 agent 跑', '查找过程（按菜单路径搜索）', '右键', '表标题', '控制图', '筛选个案', '搜索变量']) {
   assert.equal(typeof enStrings[key], 'string', 'the english dictionary has: ' + key)

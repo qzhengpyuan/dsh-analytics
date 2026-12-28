@@ -1361,6 +1361,24 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
 .ap-about-name { font-weight:600; font-size:14px; }
 .ap-about-line { color:var(--ap-text-2); }
 .ap-about-note { color:var(--ap-text-3); font-size:11px; line-height:1.5; margin-top:4px; }
+.ap-about-section { display:flex; flex-direction:column; gap:4px; margin-top:6px; padding-top:6px; border-top:1px solid var(--ap-line); }
+.ap-about-head { font-weight:600; font-size:12px; }
+.ap-about-code { font-family:ui-monospace, SFMono-Regular, Consolas, monospace; font-size:11px; line-height:1.4;
+  background:var(--ap-field); border:1px solid var(--ap-line); border-radius:3px; padding:2px 5px;
+  word-break:break-all; user-select:text; -webkit-user-select:text; }
+.ap-about-cmd { display:flex; align-items:center; gap:6px; }
+.ap-about-cmd .ap-about-code { flex:1; min-width:0; }
+.ap-about-cmd .ap-tool { flex:none; height:20px; font-size:11px; padding:0 8px; border-color:var(--ap-line-2); }
+.ap-about-links { display:flex; flex-direction:column; gap:3px; }
+.ap-link { color:var(--ap-accent); text-decoration:none; cursor:pointer; width:fit-content; }
+.ap-link:hover { text-decoration:underline; }
+.ap-link:focus-visible { outline:2px solid var(--ap-accent); outline-offset:1px; border-radius:2px; }
+.ap-feedback { display:flex; flex-direction:column; gap:8px; }
+.ap-feedback-links { display:flex; gap:12px; flex-wrap:wrap; }
+.ap-feedback-diag { margin:0; padding:6px 8px; background:var(--ap-field); border:1px solid var(--ap-line);
+  border-radius:3px; font-family:ui-monospace, SFMono-Regular, Consolas, monospace; font-size:11px; line-height:1.5;
+  white-space:pre-wrap; word-break:break-all; user-select:text; -webkit-user-select:text; }
+.ap-feedback-actions { display:flex; gap:8px; }
 .ap-suggest-btn { padding:1px 6px; font:inherit; font-size:11px; background:var(--ap-button); color:var(--ap-text);
   border:1px solid var(--ap-line-2); border-radius:3px; cursor:pointer; }
 .ap-suggest-btn:hover { background:var(--ap-hover); }
@@ -1465,13 +1483,13 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
         const previous = document.activeElement
         const node = dialogRef.current
         if (node && !node.contains(document.activeElement)) {
-          const first = node.querySelector('input, select, textarea, button:not([disabled]), [tabindex]:not([tabindex="-1"])')
+          const first = node.querySelector('input, select, textarea, button:not([disabled]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])')
           if (first?.focus) first.focus()
           else node.focus?.()
         }
         const focusable = () => {
           if (!node) return []
-          return [...node.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+          return [...node.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])')]
             .filter((item) => item.getAttribute?.('aria-hidden') !== 'true')
         }
         const onKey = (event) => {
@@ -7505,6 +7523,102 @@ function normalizeChoices(list) {
       return dataset.sourcePath ? String(dataset.sourcePath) : tr('未命名数据集')
     }
 
+    function FeedbackDialog({ state, onClose, notify }) {
+      const locale = state?.locale === 'en' ? 'en' : state?.locale === 'zh' ? 'zh' : (LANG === 'en' ? 'en' : 'zh')
+      const platform = (typeof navigator === 'undefined' ? '' : (navigator.platform || navigator.userAgentData?.platform)) || '?'
+      const diagnostics = [
+        tr('版本 {0}', state?.version ?? '?'),
+        tr('引擎版本：{0}', state?.engine?.version ?? tr('未知')),
+        tr('引擎来源：{0}', state?.engine?.source ?? '?'),
+        tr('系统平台：{0}', platform),
+        tr('界面语言：{0}', locale),
+        tr('数据目录：{0}', '~/.dsh/analytics'),
+      ].join('\n')
+      const copy = () => copyText(diagnostics).then(
+        () => notify(tr('已复制到剪贴板')),
+        (error) => notify(tr('复制失败：{0}', error?.message ?? String(error))),
+      )
+      return h(Modal, {
+        title: '反馈',
+        hideCancel: true,
+        onCancel: onClose,
+        okText: '关闭',
+        onOk: onClose,
+      }, h('div', { className: 'ap-feedback' },
+        h('div', null, tr('遇到问题或有功能建议，请在 GitHub 上反馈。把诊断信息贴进 Issue，能更快定位。')),
+        h('div', { className: 'ap-feedback-links' },
+          h('a', {
+            className: 'ap-link',
+            href: 'https://github.com/qzhengpyuan/dsh-analytics/issues/new/choose',
+            target: '_blank',
+            rel: 'noopener noreferrer',
+          }, tr('新建 Issue')),
+          h('a', {
+            className: 'ap-link',
+            href: 'https://github.com/qzhengpyuan/dsh-analytics/issues',
+            target: '_blank',
+            rel: 'noopener noreferrer',
+          }, tr('查看已有问题'))),
+        h('div', { className: 'ap-about-head' }, tr('诊断信息')),
+        h('pre', { className: 'ap-feedback-diag', translate: false }, diagnostics),
+        h('div', { className: 'ap-about-note' }, tr('不会自动上传任何数据；诊断信息只在你点「复制诊断信息」后进入剪贴板。')),
+        h('div', { className: 'ap-feedback-actions' },
+          h('button', { className: 'ap-btn', onClick: copy }, tr('复制诊断信息')))))
+    }
+
+    function AboutDialog({ state, onClose, checkForUpdate, notify }) {
+      const [checking, setChecking] = useState(false)
+      const copy = (text) => copyText(text).then(
+        () => notify(tr('已复制到剪贴板')),
+        (error) => notify(tr('复制失败：{0}', error?.message ?? String(error))),
+      )
+      const check = async () => {
+        if (checking) return
+        setChecking(true)
+        try { await checkForUpdate() } finally { setChecking(false) }
+      }
+      const commands = ['dsh plugin --profile web add dsh-analytics-pspp@latest']
+      const links = [
+        ['插件市场', 'https://dshmarket.com/p/qzhengpyuan/dsh-analytics'],
+        ['GitHub 仓库', 'https://github.com/qzhengpyuan/dsh-analytics'],
+        ['npm 包', 'https://www.npmjs.com/package/dsh-analytics-pspp'],
+        ['Releases', 'https://github.com/qzhengpyuan/dsh-analytics/releases'],
+        ['问题反馈', 'https://github.com/qzhengpyuan/dsh-analytics/issues'],
+      ]
+      return h(Modal, {
+        title: '关于 PSPP 分析',
+        hideCancel: true,
+        onCancel: onClose,
+        okText: '关闭',
+        onOk: onClose,
+        leading: h('button', { className: 'ap-tool', disabled: checking, onClick: () => { void check() } },
+          checking ? tr('正在检查更新…') : tr('检查更新')),
+      }, h('div', { className: 'ap-about' },
+        h('div', { className: 'ap-about-name' }, 'dsh-analytics-pspp'),
+        h('div', { className: 'ap-about-line' }, tr('版本 {0}', state?.version ?? '?')),
+        h('div', { className: 'ap-about-line' }, tr('引擎：{0}（GNU PSPP 2.1.3）', state?.engine?.version ?? tr('未知'))),
+        h('div', { className: 'ap-about-line' }, tr('引擎来源：{0}', state?.engine?.source ?? '?')),
+        h('div', { className: 'ap-about-line' }, tr('数据目录：{0}', '~/.dsh/analytics')),
+        h('div', { className: 'ap-about-note' }, tr('统计过程由内置 GNU PSPP 执行；界面与注文由插件提供。PSPP 是自由软件（GPLv3），与 IBM SPSS Statistics 没有关系。')),
+        h('div', { className: 'ap-about-section' },
+          h('div', { className: 'ap-about-head' }, tr('安装与更新')),
+          commands.map((command) => h('div', { key: command, className: 'ap-about-cmd' },
+            h('code', { className: 'ap-about-code', translate: false }, command),
+            h('button', { className: 'ap-tool', onClick: () => copy(command) }, tr('复制')))),
+          h('div', { className: 'ap-about-note' }, tr('安装或更新都跑这一条；命令里的 web 是默认 profile，如果你的 profile 不叫 web（例如桌面端是 desktop），把它换掉。装完在「设置 → 插件 → dsh-analytics-pspp」关一次再开。'))),
+        h('div', { className: 'ap-about-section' },
+          h('div', { className: 'ap-about-head' }, tr('链接')),
+          h('div', { className: 'ap-about-links' },
+            links.map(([label, href]) => h('a', {
+              key: label,
+              className: 'ap-link',
+              href,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+            }, tr(label))))),
+        h('div', { className: 'ap-about-note' }, tr('MIT License · github.com/qzhengpyuan/dsh-analytics'))))
+    }
+
     /* ------------------------------------------------------------------ app */
 
     function App({ ctx, scope, tab, visible = true }) {
@@ -9682,7 +9796,8 @@ function normalizeChoices(list) {
           label: '设置', items: [
             { label: '选项…', action: () => setDialog({ kind: 'settings' }) },
             { sep: true },
-            { label: '关于本插件…', action: () => notify('内置 PSPP 引擎 + SPSS 风格工作台；统计过程由 PSPP 执行。') },
+            { label: '反馈…', action: () => setDialog({ kind: 'feedback' }) },
+            { label: '关于本插件…', action: () => setDialog({ kind: 'about' }) },
           ],
         },
         {
@@ -10810,20 +10925,20 @@ function normalizeChoices(list) {
                 h('span', { className: 'ap-keys-key', translate: false }, row[0]),
                 h('span', { className: 'ap-keys-what' }, tr(row[1]))))))))
           : null,
+        dialog?.kind === 'feedback'
+          ? h(FeedbackDialog, {
+            state: st,
+            onClose: () => setDialog(null),
+            notify,
+          })
+          : null,
         dialog?.kind === 'about'
-          ? h(Modal, {
-            title: '关于 PSPP 分析',
-            onCancel: () => setDialog(null),
-            okText: '关闭',
-            onOk: () => setDialog(null),
-          }, h('div', { className: 'ap-about' },
-            h('div', { className: 'ap-about-name' }, 'dsh-analytics-pspp'),
-            h('div', { className: 'ap-about-line' }, tr('版本 {0}', st?.version ?? '?')),
-            h('div', { className: 'ap-about-line' }, tr('引擎：{0}（GNU PSPP 2.1.3）', st?.engine?.version ?? tr('未知'))),
-            h('div', { className: 'ap-about-line' }, tr('引擎来源：{0}', st?.engine?.source ?? '?')),
-            h('div', { className: 'ap-about-line' }, tr('数据目录：{0}', '~/.dsh/analytics')),
-            h('div', { className: 'ap-about-note' }, tr('统计过程由内置 GNU PSPP 执行；界面与注文由插件提供。PSPP 是自由软件（GPLv3），与 IBM SPSS Statistics 没有关系。')),
-            h('div', { className: 'ap-about-note' }, tr('MIT License · github.com/qzhengpyuan/dsh-analytics'))))
+          ? h(AboutDialog, {
+            state: st,
+            onClose: () => setDialog(null),
+            checkForUpdate,
+            notify,
+          })
           : null,
         dialog?.kind === 'valueLabels'
           ? h(ValueLabelDialog, {
@@ -12053,7 +12168,7 @@ function normalizeChoices(list) {
         multiple: true,
         keepMounted: true,
         priority: 'extension',
-        patterns: ['*.sav', '*.por', '*.sys', '*.dta'],
+        patterns: ['dsh-resource://file/**/*.{sav,por,sys,dta}{,\\?(**),#(**)}'],
         canOpen: (address) => dataFileAddress(address) !== null,
         title: (address) => {
           const file = decodeResourceFile(address)
@@ -12073,6 +12188,147 @@ function normalizeChoices(list) {
       if (!file) return
       const docId = fileDocId(file.sessionId ?? sessionId, file.path)
       api('api/close', { sessionId: docId }).catch(() => { /* the tab is gone either way */ })
+    }
+
+    const RIGHTBAR_DROP_SELECTOR = '[data-sidebar-right-session], [data-sidebar-right-panel], [data-rightbar-col]'
+    const RIGHTBAR_DROP_SKIP = '.ap-root, [data-sidebar-surface="files"], [data-files-page], [data-files-navigator], a, input, textarea, select, [contenteditable]:not([contenteditable="false"])'
+    let dropToastTimer = 0
+
+    function isDataFileName(name) {
+      const text = typeof name === 'string' ? name : ''
+      const dot = text.lastIndexOf('.')
+      return dot >= 0 && DATA_VIEWER_EXTS.has(text.slice(dot + 1).toLowerCase())
+    }
+
+    function dropFilesOf(event) {
+      const transfer = event.dataTransfer
+      if (!transfer) return { files: [], fileDrag: false }
+      let files = []
+      let types = []
+      try { files = Array.from(transfer.files ?? []) } catch { files = [] }
+      try { types = Array.from(transfer.types ?? []) } catch { types = [] }
+      return {
+        files,
+        fileDrag: files.length > 0 || types.includes('Files') || types.includes('application/x-moz-file'),
+      }
+    }
+
+    function rightbarServiceOf(sctx, ctx) {
+      for (const scope of [sctx, ctx]) {
+        try {
+          if (scope && typeof scope.get === 'function') {
+            const service = scope.get('sidebarRight')
+            if (service && typeof service.openResource === 'function') return service
+          }
+        } catch { /* older host or no right service */ }
+      }
+      return null
+    }
+
+    function rightbarDropTarget(event, sctx, ctx) {
+      if (event.defaultPrevented) return null
+      const target = event.target
+      if (!target || typeof target.closest !== 'function') return null
+      const container = target.closest(RIGHTBAR_DROP_SELECTOR)
+      if (!container || target.closest(RIGHTBAR_DROP_SKIP)) return null
+      const service = rightbarServiceOf(sctx, ctx)
+      if (!service) return null
+      let sessionId = ''
+      try {
+        const owner = container.closest('[data-sidebar-right-session]') ?? container
+        sessionId = owner.getAttribute?.('data-sidebar-right-session') ?? ''
+      } catch { sessionId = '' }
+      if (!sessionId) {
+        try {
+          const mounted = service.mounted
+          const value = typeof mounted?.getSnapshot === 'function' ? mounted.getSnapshot()
+            : typeof mounted === 'string' ? mounted : ''
+          sessionId = typeof value === 'string' ? value : ''
+        } catch { sessionId = '' }
+      }
+      if (!sessionId) return null
+      const drag = dropFilesOf(event)
+      if (!drag.fileDrag) return null
+      return { container, service, sessionId, ...drag }
+    }
+
+    function showDropToast(message) {
+      if (!message || typeof document === 'undefined' || !document.body) return
+      try {
+        ensureStyle()
+        let toast = document.querySelector('.ap-drop-toast')
+        if (!toast) {
+          toast = document.createElement('div')
+          toast.className = 'ap-toast ap-drop-toast'
+          toast.style.position = 'fixed'
+          toast.style.right = '20px'
+          toast.style.bottom = '24px'
+          toast.style.zIndex = '9999'
+          document.body.appendChild(toast)
+        }
+        toast.textContent = message
+        if (dropToastTimer) clearTimeout(dropToastTimer)
+        dropToastTimer = setTimeout(() => {
+          dropToastTimer = 0
+          if (toast && toast.parentNode) toast.parentNode.removeChild(toast)
+        }, 5000)
+      } catch { /* a notice must never break the drop */ }
+    }
+
+    async function openDroppedDataFiles(files, sessionId, service) {
+      showDropToast(tr('正在上传数据文件…'))
+      for (const file of files) {
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer())
+          let binary = ''
+          for (let at = 0; at < bytes.length; at += 0x8000) {
+            binary += String.fromCharCode.apply(null, bytes.subarray(at, at + 0x8000))
+          }
+          const value = await api('api/upload', { sessionId, name: file.name, data: btoa(binary) })
+          const uploaded = value?.result ?? {}
+          const path = typeof uploaded.path === 'string' ? uploaded.path : ''
+          if (!path) throw new Error(tr('上传没有返回文件路径'))
+          const name = typeof uploaded.name === 'string' && uploaded.name ? uploaded.name : file.name
+          service.openResource(sessionFilePath(sessionId, path), {
+            kind: RIGHT_TAB_KIND,
+            params: { title: name },
+          })
+          showDropToast(tr('已拖入 {0}：原路径未知（浏览器不给路径），要写回原文件请用「文件 → 打开数据…」', file.name))
+        } catch (error) {
+          showDropToast(tr('上传失败：{0}', error?.message ?? String(error)))
+        }
+      }
+    }
+
+    function installRightbarDataDrop(sctx, ctx) {
+      if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return () => {}
+      const onDragOver = (event) => {
+        const drop = rightbarDropTarget(event, sctx, ctx)
+        if (!drop) return
+        event.preventDefault()
+        event.stopPropagation()
+        try { event.dataTransfer.dropEffect = 'copy' } catch { /* read-only transfer */ }
+      }
+      const onDrop = (event) => {
+        const drop = rightbarDropTarget(event, sctx, ctx)
+        if (!drop) return
+        event.preventDefault()
+        event.stopPropagation()
+        const dataFiles = drop.files.filter((file) => isDataFileName(file?.name))
+        if (dataFiles.length === 0) {
+          showDropToast(tr('只支持 .sav / .por / .sys / .dta 数据文件'))
+          return
+        }
+        openDroppedDataFiles(dataFiles, drop.sessionId, drop.service)
+        if (dataFiles.length < drop.files.length) showDropToast(tr('只支持 .sav / .por / .sys / .dta 数据文件'))
+      }
+      const capture = true
+      document.addEventListener('dragover', onDragOver, capture)
+      document.addEventListener('drop', onDrop, capture)
+      return () => {
+        document.removeEventListener('dragover', onDragOver, capture)
+        document.removeEventListener('drop', onDrop, capture)
+      }
     }
 
     return {
@@ -12125,7 +12381,9 @@ function normalizeChoices(list) {
                 disposeClose = right.registerCloseHandler(RIGHT_TAB_KIND, closeAnalyticsTab)
               }
             } catch { /* older host or no right service */ }
+            const disposeDrop = installRightbarDataDrop(ctx, sctx)
             return () => {
+              disposeDrop()
               disposeClose()
               disposeTitle()
               disposeBody()
