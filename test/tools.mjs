@@ -9,9 +9,9 @@
  * back (and that the output renderer produces text).
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 
 import { createTools } from '../lib/tools.js'
 import { WorkspaceRegistry } from '../lib/workspace.js'
@@ -595,6 +595,94 @@ await check('pspp_mca maps the categories of several variables', async () => {
   assert.ok(out.categories >= 4, `categories ${out.categories}`)
   assert.ok(Number.isFinite(out.inertia) && out.inertia > 0, `inertia ${out.inertia}`)
   assert.equal(out.tables.length, 3)
+})
+
+await check('a poisoned active workspace id stays inside the registry root', async () => {
+  const primary = exec.agent.session.id
+  const before = registry.resolveForTools(primary)
+  registry.setActive(primary, '../escape-tool')
+  try {
+    const poisoned = registry.resolveForTools(primary)
+    assert.ok(!poisoned.includes('/') && !poisoned.includes('\\') && !poisoned.startsWith('.'), `resolved id ${poisoned}`)
+    const status = await call('pspp_status')
+    assert.match(status.engine.version, /^pspp /)
+    const workspace = await registry.ensure(poisoned)
+    assert.ok(resolve(workspace.dir).startsWith(resolve(registry.root) + sep), workspace.dir)
+    assert.equal(existsSync(join(registry.root, '..', 'escape-tool')), false)
+  } finally {
+    registry.setActive(primary, before)
+  }
+})
+
+await check('pspp_run, pspp_run_file and pspp_export_document refuse unsafe syntax file access', async () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'ap-tools-s2-'))
+  mkdirSync(join(fakeHome, '.dsh'), { recursive: true })
+  writeFileSync(join(fakeHome, '.dsh', '.credentials.yaml'), 'SECRETMARK: do-not-read\n')
+  const savedHome = process.env.HOME
+  const savedUserProfile = process.env.USERPROFILE
+  try {
+    process.env.HOME = fakeHome
+    process.env.USERPROFILE = fakeHome
+    const credentialPath = join(fakeHome, '.dsh', '.credentials.yaml')
+    const badSyntax = `GET DATA /TYPE=TXT /FILE='${credentialPath}' /DELIMITERS=' ' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=line A100.\nLIST.`
+    const cdSyntax = `CD '${join(fakeHome, '.dsh')}'.\nGET DATA /TYPE=TXT /FILE='.credentials.yaml' /DELIMITERS=' ' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=line A100.\nLIST.`
+    const nbSaveSyntax = `SAVE /OUTFILE\u00A0='${join(fakeHome, '.dsh', 'nbout.sav')}'.`
+    const closeHandleSyntax = `FILE HANDLE h /NAME='${join(dir, 'tool-syntax-in.csv')}'.\nCLOSE FILE HANDLE h.\nFILE HANDLE h /NAME\u00A0='${credentialPath}'.\nGET DATA /FILE=h.`
+    await assert.rejects(() => byName.get('pspp_run').execute({ syntax: badSyntax }, exec), /不读写这个目录/)
+    for (const [syntax, expected] of [
+      [`\uFEFF${badSyntax}`, /不读写这个目录/],
+      [cdSyntax, /不能使用 CD/],
+      [nbSaveSyntax, /不读写这个目录/],
+      [closeHandleSyntax, /不读写这个目录/],
+      [`SAVE OUTFILE '${credentialPath}'.`, /不读写这个目录/],
+      [`GET FILE '${credentialPath}'.\nLIST.`, /不读写这个目录/],
+      [`MATCH FILES /FILE '${credentialPath}'.`, /不读写这个目录/],
+      [`SYSFILE INFO FILE '${credentialPath}'.`, /不读写这个目录/],
+      [`PRINT OUTFILE '${credentialPath}'.`, /不读写这个目录/],
+      [`MATRIX.\nWRITE x /OUTFILE '${credentialPath}' /FIELD 1 TO 1.\nEND MATRIX.`, /不读写这个目录/],
+      [`MCONVERT IN('${credentialPath}') OUT('${join(dir, 'mc-out.sav')}').`, /不能使用 MCONVERT/],
+      [`MCONVERT IN('${join(dir, 'mc-in.sav')}') OUT('${credentialPath}').`, /不能使用 MCONVERT/],
+      [`SAVE TRANS OUTFILE '${credentialPath}' /TYPE=CSV.`, /不读写这个目录/],
+      [`PRINT EJE OUTFILE '${credentialPath}'.`, /不读写这个目录/],
+      [`PRINT SPA OUTFILE '${credentialPath}'.`, /不读写这个目录/],
+      [`SYSFILE INF FILE '${credentialPath}'.`, /不读写这个目录/],
+      [`APPLY DICT FROM '${credentialPath}'.`, /不读写这个目录/],
+      [`SET PRINTBACK=OFF TLOOK '${credentialPath}'.`, /不读写这个目录/],
+      [`SET PRINTBACK=OFF JOURNAL ON '${join(fakeHome, '.dsh', 'tool-j.log')}'.`, /不读写这个目录/],
+      [`GET FILE='${join(dir, 'allowed.sav')}'.\nMATCH FILES /FILE='${join(dir, 'allowed.sav')}' TABLE '${credentialPath}' BY x.`, /不读写这个目录/],
+    ]) {
+      await assert.rejects(() => byName.get('pspp_run').execute({ syntax }, exec), expected)
+    }
+    const badFile = join(dir, 'bad-syntax.sps')
+    writeFileSync(badFile, cdSyntax)
+    await assert.rejects(() => byName.get('pspp_run_file').execute({ path: badFile }, exec), /不能使用 CD/)
+    const pdf = join(dir, 'evil-doc.pdf')
+    await assert.rejects(() => byName.get('pspp_export_document').execute({ path: pdf, syntax: `\uFEFF${badSyntax}` }, exec), /不读写这个目录/)
+    assert.equal(existsSync(pdf), false)
+    const allowedFile = join(dir, 'tool-syntax-in.csv')
+    writeFileSync(allowedFile, '1\n2\n')
+    const ok = await call('pspp_run', {
+      syntax: `GET DATA /TYPE=TXT /FILE='${allowedFile}' /DELIMITERS=',' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=x F8.0.\nDESCRIPTIVES /VARIABLES=x.`,
+    })
+    assert.ok(ok.tables.length >= 1, 'an allowed syntax still runs')
+    const okSpace = await call('pspp_run', {
+      syntax: `GET DATA /TYPE=TXT /FILE\u00A0='${allowedFile}' /DELIMITERS=',' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=x F8.0.\nDESCRIPTIVES /VARIABLES=x.`,
+    })
+    assert.ok(okSpace.tables.length >= 1, 'an allowed syntax with Unicode whitespace still runs')
+    const okHandleSpace = await call('pspp_run', {
+      syntax: `FILE HANDLE h /NAME '${allowedFile}'.\nGET DATA /TYPE=TXT /FILE=h /DELIMITERS=',' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=x F8.0.\nDESCRIPTIVES /VARIABLES=x.`,
+    })
+    assert.ok(okHandleSpace.tables.length >= 1, 'FILE HANDLE /NAME without = still runs for allowed files')
+    const okVariable = await call('pspp_run', {
+      syntax: 'DATA LIST FREE /FILE (F8.0).\nBEGIN DATA\n7\nEND DATA.\nDESCRIPTIVES /VARIABLES=FILE.',
+    })
+    assert.ok(okVariable.tables.length >= 1, 'a DATA LIST variable named FILE still runs')
+    await registry.get(exec.agent.session.id)?.outputWrite
+  } finally {
+    process.env.HOME = savedHome
+    process.env.USERPROFILE = savedUserProfile
+    rmSync(fakeHome, { recursive: true, force: true })
+  }
 })
 
 await check('every tool has been exercised by this suite', () => {

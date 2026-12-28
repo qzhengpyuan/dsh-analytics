@@ -1,9 +1,9 @@
 // Exercises the HTTP handler without the host's browser-auth fence.
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, symlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Workspace, WorkspaceRegistry } from '../lib/workspace.js'
 import { resolveEngine } from '../lib/engine.js'
@@ -761,7 +761,7 @@ const workspaces = r.json().result?.workspaces ?? []
 const ordered = workspaces.every((row, index) => index === 0 || workspaces[index - 1].lastUsedAt >= row.lastUsedAt)
 console.log('workspaces listed', r.code, workspaces.length >= 2)
 console.log('   newest first', ordered, workspaces.every((row) => typeof row.name === 'string' && row.caseCount > 0))
-// The registry sanitises the tab id (`~` becomes `_`), so compare prefixes.
+// Tab ids keep `~`; compare prefixes so both documents show up.
 const peers = workspaces.filter((row) => String(row.docId).startsWith(sid)).length >= 2
 console.log('   peers listed', peers)
 // The panel adopts workspaces[0], so an empty or wrongly ordered list is a
@@ -2161,4 +2161,219 @@ console.log('closed ->', r.code, r.json().state.dataset)
   assert.equal(rerun.code, 200, rerun.text)
   assert.ok((rerun.json().result.items ?? []).some((item) => item.kind === 'table'))
   console.log('ok   api/clear empties output and runs while keeping the dataset usable')
+}
+
+{
+  const guardSid = 'route-active-guard'
+  let guarded = await call('POST', `${base}/api/active`, { sessionId: guardSid, docId: 'active-doc~1' })
+  assert.equal(guarded.code, 200, guarded.text)
+  assert.equal(guarded.json().result.active, 'active-doc~1', 'a tab id with ~ stays intact')
+  for (const docId of ['../escape', 'a/b', '/abs/path', '.hidden', '..', '.', 'a\\b', '..\\escape', 'a..b', '   ', 42, { bad: true }, true]) {
+    const refused = await call('POST', `${base}/api/active`, { sessionId: guardSid, docId })
+    assert.equal(refused.code, 400, `docId ${JSON.stringify(docId)} must be refused: ${refused.text}`)
+    assert.equal(refused.json().ok, false)
+    assert.equal(registry.resolveForTools(guardSid), 'active-doc~1', 'an invalid docId must not change the active workspace')
+  }
+  assert.equal(existsSync(join(home, 'escape')), false)
+  const defused = registry.get('../escape')
+  assert.ok(resolve(defused.dir).startsWith(resolve(registry.root) + sep), 'a direct registry lookup cannot leave the registry root')
+  guarded = await call('POST', `${base}/api/active`, { sessionId: guardSid })
+  assert.equal(guarded.code, 200, guarded.text)
+  assert.equal(guarded.json().result.active, guardSid)
+  console.log('ok   api/active refuses unsafe docIds without creating anything outside the registry root')
+}
+
+{
+  const fakeHome = await mkdtemp(join(tmpdir(), 'ap-route-s3-'))
+  await mkdir(join(fakeHome, '.ssh'), { recursive: true })
+  await mkdir(join(fakeHome, '.dsh'), { recursive: true })
+  const savedHome = process.env.HOME
+  const savedUserProfile = process.env.USERPROFILE
+  const links = []
+  try {
+    const sshLink = join(home, 'link-to-ssh.csv')
+    const dshLink = join(home, 'link-to-dsh.csv')
+    const outsideLink = join(home, 'link-to-outside.csv')
+    const allowedTarget = join(home, 'link-allowed-target.csv')
+    const allowedLink = join(home, 'link-allowed.csv')
+    const spsLink = join(home, 'link-syntax.sps')
+    const spsTarget = join(home, 'not-syntax.sh')
+    const outsideTarget = process.platform === 'win32'
+      ? join(process.env.SystemRoot ?? 'C:\\Windows', 'aps-s3-missing.csv')
+      : '/etc/aps-s3-missing.csv'
+    let symlinkError = null
+    try {
+      symlinkSync(join(fakeHome, '.ssh', 'authorized_keys'), sshLink, 'file')
+      symlinkSync(join(fakeHome, '.dsh', 'injected.csv'), dshLink, 'file')
+      symlinkSync(outsideTarget, outsideLink, 'file')
+      symlinkSync(allowedTarget, allowedLink, 'file')
+      symlinkSync(spsTarget, spsLink, 'file')
+    } catch (error) {
+      symlinkError = error
+    }
+    links.push(sshLink, dshLink, outsideLink, allowedLink, spsLink)
+    assert.equal(symlinkError, null, `cannot create the symlinks needed to verify path safety: ${symlinkError?.message}`)
+    {
+      process.env.HOME = fakeHome
+      process.env.USERPROFILE = fakeHome
+      for (const link of [sshLink, dshLink]) {
+        const refused = await call('POST', `${base}/api/writeText`, { sessionId: sid, path: link, text: 'x' })
+        assert.equal(refused.code, 400, refused.text)
+        assert.match(refused.json().error, /不读写这个目录/)
+      }
+      assert.equal(existsSync(join(fakeHome, '.ssh', 'authorized_keys')), false)
+      assert.equal(existsSync(join(fakeHome, '.dsh', 'injected.csv')), false)
+      const outsideWrite = await call('POST', `${base}/api/writeText`, { sessionId: sid, path: outsideLink, text: 'x' })
+      assert.equal(outsideWrite.code, 400, outsideWrite.text)
+      assert.match(outsideWrite.json().error, /允许的目录/)
+      await writeFile(allowedTarget, 'old')
+      const allowedWrite = await call('POST', `${base}/api/writeText`, { sessionId: sid, path: allowedLink, text: 'new' })
+      assert.equal(allowedWrite.code, 200, allowedWrite.text)
+      assert.equal(await readFile(allowedTarget, 'utf8'), 'new', 'an allowed symlink target is written through')
+      const spsWrite = await call('POST', `${base}/api/saveSyntax`, { sessionId: sid, path: spsLink, text: 'FREQUENCIES.' })
+      assert.equal(spsWrite.code, 400, spsWrite.text)
+      assert.match(spsWrite.json().error, /\.sps/)
+      assert.equal(existsSync(spsTarget), false, 'saveSyntax must not create a non-.sps target through a symlink')
+      console.log('ok   writeText and saveSyntax resolve symlink targets, refusing credentials/outside and keeping allowed targets')
+    }
+  } finally {
+    process.env.HOME = savedHome
+    process.env.USERPROFILE = savedUserProfile
+    for (const link of links) await rm(link, { force: true })
+    await rm(fakeHome, { recursive: true, force: true })
+  }
+}
+
+{
+  const fakeHome = await mkdtemp(join(tmpdir(), 'ap-route-s2-'))
+  await mkdir(join(fakeHome, '.dsh'), { recursive: true })
+  await writeFile(join(fakeHome, '.dsh', '.credentials.yaml'), 'SECRETMARK: do-not-read\n')
+  const savedHome = process.env.HOME
+  const savedUserProfile = process.env.USERPROFILE
+  try {
+    const syntaxSid = 'route-syntax-guard'
+    const created = await call('POST', `${base}/api/new`, { sessionId: syntaxSid, variables: [{ name: 'x', type: 'numeric' }] })
+    assert.equal(created.code, 200, created.text)
+    process.env.HOME = fakeHome
+    process.env.USERPROFILE = fakeHome
+    const credentialPath = join(fakeHome, '.dsh', '.credentials.yaml')
+    const credentialSyntax = `GET DATA /TYPE=TXT /FILE='${credentialPath}' /DELIMITERS=' ' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=line A100.\nLIST.`
+    const refused = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: credentialSyntax })
+    assert.equal(refused.code, 400, refused.text)
+    assert.match(refused.json().error, /不读写这个目录/)
+    assert.doesNotMatch(refused.text, /SECRETMARK/)
+    const cdRead = await call('POST', `${base}/api/run`, {
+      sessionId: syntaxSid,
+      syntax: `CD '${join(fakeHome, '.dsh')}'.\nGET DATA /TYPE=TXT /FILE='.credentials.yaml' /DELIMITERS=' ' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=line A100.\nLIST.`,
+    })
+    assert.equal(cdRead.code, 400, cdRead.text)
+    assert.match(cdRead.json().error, /不能使用 CD/)
+    assert.doesNotMatch(cdRead.text, /SECRETMARK/)
+    const cdSavePath = join(fakeHome, '.dsh', 'cdnb.sav')
+    const cdSave = await call('POST', `${base}/api/run`, {
+      sessionId: syntaxSid,
+      syntax: `CD '${join(fakeHome, '.dsh')}'.\nSAVE OUTFILE='cdnb.sav'.`,
+    })
+    assert.equal(cdSave.code, 400, cdSave.text)
+    assert.match(cdSave.json().error, /不能使用 CD/)
+    assert.equal(existsSync(cdSavePath), false)
+    const bomRead = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `\uFEFF${credentialSyntax}` })
+    assert.equal(bomRead.code, 400, bomRead.text)
+    assert.match(bomRead.json().error, /不读写这个目录/)
+    assert.doesNotMatch(bomRead.text, /SECRETMARK/)
+    const nbSavePath = join(fakeHome, '.dsh', 'route-nbsp-out.sav')
+    const nbSave = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `SAVE /OUTFILE\u00A0='${nbSavePath}'.` })
+    assert.equal(nbSave.code, 400, nbSave.text)
+    assert.match(nbSave.json().error, /不读写这个目录/)
+    assert.equal(existsSync(nbSavePath), false)
+    const allowedFile = join(home, 'route-syntax-in.csv')
+    await writeFile(allowedFile, '1\n2\n')
+    const allowed = await call('POST', `${base}/api/run`, {
+      sessionId: syntaxSid,
+      syntax: `GET DATA /TYPE=TXT /FILE='${allowedFile}' /DELIMITERS=',' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=x F8.0.\nDESCRIPTIVES /VARIABLES=x.`,
+    })
+    assert.equal(allowed.code, 200, allowed.text)
+    const allowedSpace = await call('POST', `${base}/api/run`, {
+      sessionId: syntaxSid,
+      syntax: `GET DATA /TYPE=TXT /FILE\u00A0='${allowedFile}' /DELIMITERS=',' /ARRANGEMENT=DELIMITED /FIRSTCASE=1 /VARIABLES=x F8.0.\nDESCRIPTIVES /VARIABLES=x.`,
+    })
+    assert.equal(allowedSpace.code, 200, allowedSpace.text)
+    const saveOutside = '/etc/aps-route-save-out.sav'
+    const saveRefused = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `SAVE OUTFILE='${saveOutside}'.` })
+    assert.equal(saveRefused.code, 400, saveRefused.text)
+    assert.match(saveRefused.json().error, /允许的目录/)
+    assert.equal(existsSync(saveOutside), false)
+    const saveSpacePath = join(fakeHome, '.dsh', 'save-space.sav')
+    const saveSpace = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `SAVE OUTFILE '${saveSpacePath}'.` })
+    assert.equal(saveSpace.code, 400, saveSpace.text)
+    assert.match(saveSpace.json().error, /不读写这个目录/)
+    assert.equal(existsSync(saveSpacePath), false)
+    const getSpace = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `GET FILE '${credentialPath}'.\nLIST.` })
+    assert.equal(getSpace.code, 400, getSpace.text)
+    assert.match(getSpace.json().error, /不读写这个目录/)
+    assert.doesNotMatch(getSpace.text, /SECRETMARK/)
+    const mconvertOut = join(home, 'mconvert-out.sav')
+    const mconvertRefused = await call('POST', `${base}/api/run`, {
+      sessionId: syntaxSid,
+      syntax: `MCONVERT IN('${credentialPath}') OUT('${mconvertOut}').`,
+    })
+    assert.equal(mconvertRefused.code, 400, mconvertRefused.text)
+    assert.match(mconvertRefused.json().error, /不能使用 MCONVERT/)
+    assert.equal(existsSync(mconvertOut), false)
+    const saveTransPath = join(fakeHome, '.dsh', 'trans.csv')
+    const saveTrans = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `SAVE TRANS OUTFILE '${saveTransPath}' /TYPE=CSV.` })
+    assert.equal(saveTrans.code, 400, saveTrans.text)
+    assert.match(saveTrans.json().error, /不读写这个目录/)
+    assert.equal(existsSync(saveTransPath), false)
+    const printEjectPath = join(fakeHome, '.dsh', 'eject.txt')
+    const printEject = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `PRINT EJE OUTFILE '${printEjectPath}'.` })
+    assert.equal(printEject.code, 400, printEject.text)
+    assert.match(printEject.json().error, /不读写这个目录/)
+    assert.equal(existsSync(printEjectPath), false)
+    const sysfileInf = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `SYSFILE INF FILE '${credentialPath}'.` })
+    assert.equal(sysfileInf.code, 400, sysfileInf.text)
+    assert.match(sysfileInf.json().error, /不读写这个目录/)
+    const applyDict = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `APPLY DICT FROM '${credentialPath}'.` })
+    assert.equal(applyDict.code, 400, applyDict.text)
+    assert.match(applyDict.json().error, /不读写这个目录/)
+    const setJournalPath = join(fakeHome, '.dsh', 'route-journal.log')
+    const setJournal = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `SET PRINTBACK=OFF JOURNAL ON '${setJournalPath}'.` })
+    assert.equal(setJournal.code, 400, setJournal.text)
+    assert.match(setJournal.json().error, /不读写这个目录/)
+    assert.equal(existsSync(setJournalPath), false)
+    const setTlook = await call('POST', `${base}/api/run`, { sessionId: syntaxSid, syntax: `SET PRINTBACK=OFF TLOOK '${credentialPath}'.` })
+    assert.equal(setTlook.code, 400, setTlook.text)
+    assert.match(setTlook.json().error, /不读写这个目录/)
+    const matchTable = await call('POST', `${base}/api/run`, {
+      sessionId: syntaxSid,
+      syntax: `GET FILE='${join(home, 'allowed.sav')}'.\nMATCH FILES /FILE='${join(home, 'allowed.sav')}' TABLE '${credentialPath}' BY x.`,
+    })
+    assert.equal(matchTable.code, 400, matchTable.text)
+    assert.match(matchTable.json().error, /不读写这个目录/)
+    const variableName = await call('POST', `${base}/api/run`, {
+      sessionId: syntaxSid,
+      syntax: 'DATA LIST FREE /FILE (F8.0).\nBEGIN DATA\n7\nEND DATA.\nDESCRIPTIVES /VARIABLES=FILE.',
+    })
+    assert.equal(variableName.code, 200, variableName.text)
+    assert.ok((variableName.json().result.items ?? []).some((item) => item.kind === 'table'))
+    const reportPath = join(home, 'report-evil.pdf')
+    const reportRefused = await call('POST', `${base}/api/exportReport`, { sessionId: syntaxSid, path: reportPath, format: 'pdf', script: credentialSyntax })
+    assert.equal(reportRefused.code, 400, reportRefused.text)
+    assert.match(reportRefused.json().error, /不读写这个目录/)
+    assert.equal(existsSync(reportPath), false)
+    const reportCd = await call('POST', `${base}/api/exportReport`, {
+      sessionId: syntaxSid,
+      path: reportPath,
+      format: 'pdf',
+      script: `CD '${join(fakeHome, '.dsh')}'.\nGET DATA /FILE='.credentials.yaml'.`,
+    })
+    assert.equal(reportCd.code, 400, reportCd.text)
+    assert.match(reportCd.json().error, /不能使用 CD/)
+    assert.equal(existsSync(reportPath), false)
+    console.log('ok   api/run and api/exportReport validate PSPP file access before starting the engine')
+  } finally {
+    process.env.HOME = savedHome
+    process.env.USERPROFILE = savedUserProfile
+    await rm(fakeHome, { recursive: true, force: true })
+  }
 }
