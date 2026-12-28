@@ -1,5 +1,5 @@
 // 概率分布计算器的用例：每个分布拿教科书上的临界值对照，再验往返一致性。
-// 已知值都取常见的 0.975 / 0.95 分位（正态 1.959964、t(10) 2.228139、
+// 已知值取常见的 0.025 / 0.05 / 0.95 / 0.975 分位（正态 1.959964、t(10) 2.228139、
 // 卡方(3) 7.814728、F(2,10) 4.102821），二项与泊松用精确分数。
 import assert from 'node:assert/strict';
 import { computeDistribution } from '../lib/distributions.js';
@@ -47,6 +47,20 @@ check('a t quantile matches the 0.975 critical value', () => {
   close(at.twoSided, 2 * at.upperTail, 1e-12, '双侧');
 });
 
+check('t lower-tail quantiles search the negative half-line', () => {
+  close(computeDistribution({ distribution: 't', x: 0, df1: 10, probability: 0.025 }).quantile, -2.228138852, 1e-6, 't(10) 的 0.025 分位数');
+  close(computeDistribution({ distribution: 't', x: 0, df1: 10, probability: 0.05 }).quantile, -1.812461123, 1e-6, 't(10) 的 0.05 分位数');
+  assert.equal(computeDistribution({ distribution: 't', x: 0, df1: 10, probability: 0.5 }).quantile, 0, 't 的中位数是 0');
+  close(computeDistribution({ distribution: 't', x: 0, df1: 10, probability: 0.975 }).quantile, 2.228138852, 1e-6, 't(10) 的 0.975 分位数');
+  close(computeDistribution({ distribution: 't', x: 0, df1: 1, probability: 0.025 }).quantile, -12.706204736, 1e-5, 't(1) 的 0.025 分位数');
+  const fractionalLower = computeDistribution({ distribution: 't', x: 0, df1: 2.5, probability: 0.025 });
+  const fractionalUpper = computeDistribution({ distribution: 't', x: 0, df1: 2.5, probability: 0.975 });
+  assert.ok(fractionalLower.quantile < 0, '分数自由度下侧分位数应为负');
+  close(fractionalLower.quantile, -fractionalUpper.quantile, 1e-6, 't(2.5) 上下分位数对称');
+  const roundTrip = computeDistribution({ distribution: 't', x: fractionalLower.quantile, df1: 2.5 });
+  close(roundTrip.cdf, 0.025, 1e-8, 't(2.5) 下侧分位数回代累积概率');
+});
+
 check('a chi-square quantile matches the critical value', () => {
   const at = computeDistribution({ distribution: 'chiSquare', x: 7.814727903, df1: 3 });
   close(at.cdf, 0.95, 1e-6, 'P(χ² ≤ 7.814728)');
@@ -78,6 +92,43 @@ check('the discrete distributions use exact fractions', () => {
   const poisson = computeDistribution({ distribution: 'poisson', x: 3, lambda: 2 });
   close(poisson.cdf, (1 + 2 + 2 + 4 / 3) * Math.exp(-2), 1e-12, 'P(X ≤ 3) 泊松');
   close(poisson.pdf, (8 / 6) * Math.exp(-2), 1e-12, 'P(X = 3) 泊松');
+});
+
+check('discrete mass, cdf and both tails follow the strict real-line definition', () => {
+  const binomialCases = [
+    [0, 1 / 32, 1 / 32, 1, 2 / 32],
+    [1, 5 / 32, 6 / 32, 31 / 32, 12 / 32],
+    [2, 10 / 32, 16 / 32, 26 / 32, 1],
+    [2.5, 0, 16 / 32, 16 / 32, 1],
+    [-0.2, 0, 0, 1, 0],
+  ];
+  for (const [x, pdf, cdf, upperTail, twoSided] of binomialCases) {
+    const built = computeDistribution({ distribution: 'binomial', x, n: 5, p: 0.5 });
+    close(built.pdf, pdf, 1e-12, `二项 x=${x} pdf`);
+    close(built.cdf, cdf, 1e-12, `二项 x=${x} cdf`);
+    close(built.lowerTail, cdf, 1e-12, `二项 x=${x} lowerTail`);
+    close(built.upperTail, upperTail, 1e-12, `二项 x=${x} upperTail`);
+    close(built.twoSided, twoSided, 1e-12, `二项 x=${x} twoSided`);
+  }
+  const poissonCases = [
+    [0, Math.exp(-2), Math.exp(-2), 1, 2 * Math.exp(-2)],
+    [2, 2 * Math.exp(-2), 5 * Math.exp(-2), 1 - 3 * Math.exp(-2), 1],
+    [2.5, 0, 5 * Math.exp(-2), 1 - 5 * Math.exp(-2), 2 * (1 - 5 * Math.exp(-2))],
+    [-0.2, 0, 0, 1, 0],
+  ];
+  for (const [x, pdf, cdf, upperTail, twoSided] of poissonCases) {
+    const built = computeDistribution({ distribution: 'poisson', x, lambda: 2 });
+    close(built.pdf, pdf, 1e-12, `泊松 x=${x} pdf`);
+    close(built.cdf, cdf, 1e-12, `泊松 x=${x} cdf`);
+    close(built.lowerTail, cdf, 1e-12, `泊松 x=${x} lowerTail`);
+    close(built.upperTail, upperTail, 1e-12, `泊松 x=${x} upperTail`);
+    close(built.twoSided, twoSided, 1e-12, `泊松 x=${x} twoSided`);
+  }
+  const binomialAt2 = computeDistribution({ distribution: 'binomial', x: 2, n: 5, p: 0.5 });
+  assert.ok(binomialAt2.notes.some((note) => note.includes('P(X ≥ x) = 0.812500')), '二项 notes 上尾应显示 P(X ≥ x)');
+  const poissonAt2 = computeDistribution({ distribution: 'poisson', x: 2, lambda: 2 });
+  assert.ok(poissonAt2.notes.some((note) => note.includes('P(X ≥ x) = 0.593994')), '泊松 notes 上尾应显示 P(X ≥ x)');
+  assert.ok(poissonAt2.notes.some((note) => note.includes('非整数') && note.includes('ceil(x)')), 'notes 应说明离散分布的实数点定义');
 });
 
 check('discrete quantiles land on whole counts', () => {
