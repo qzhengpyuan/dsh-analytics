@@ -10,6 +10,12 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } = React
 
+    const ApiScopeContext = React.createContext(null)
+    function useApi() {
+      const scope = React.useContext(ApiScopeContext)
+      return useCallback((path, body) => apiRequest(scope ?? DEFAULT_SCOPE, path, body), [scope])
+    }
+
     // ── language ───────────────────────────────────────────────────────────────
     // The panel is written in Chinese, and every Chinese string it shows doubles
     // as its own translation key. The English dictionary arrives from the host
@@ -40,6 +46,7 @@ window.__ModuleLoader__.load({
  * 认不出的表进 skipped），区别只是这里给人看、能逐句复制。
  */
 function SentencesDialog({ sessionId, language, onClose }) {
+  const api = useApi()
   const [state, setState] = React.useState({ loading: true, sentences: [], apa: [], skipped: [], error: null })
   React.useEffect(() => {
     let alive = true
@@ -120,6 +127,7 @@ function SentencesDialog({ sessionId, language, onClose }) {
  * 结果从 `api/profile` / `api/advise` 来，形状是 `{ok, result:{item, table, …}}`。
  */
 function InsightDialog({ sessionId, kind, onClose, notify, onRan }) {
+  const api = useApi()
   const [state, setState] = React.useState({ loading: true, result: null, error: null })
   // 方法建议可以一键跑：第几条就发第几号，参数由宿主当场重算（见 routes 的
   // `api/advise/run`）。`busy` 记正在跑的行号（1 起，0 = 空闲）。
@@ -222,6 +230,7 @@ function InsightDialog({ sessionId, kind, onClose, notify, onRan }) {
 
 /** 导出复现包：写目录由用户填，路径校验与越界提示都在引擎侧（`lib/paths.js`）。 */
 function ReproDialog({ sessionId, onClose, notify }) {
+  const api = useApi()
   const [path, setPath] = React.useState('')
   const [includeData, setIncludeData] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
@@ -291,6 +300,7 @@ const POWER_EFFECT_HINT = {
  * 方法与 PSPP 无关，也就不需要数据集，没打开数据也能用。
  */
 function PowerDialog({ sessionId, onDone, onClose, notify }) {
+  const api = useApi()
   const [method, setMethod] = React.useState('ttest-two')
   const [mode, setMode] = React.useState('sample')
   const [alpha, setAlpha] = React.useState('0.05')
@@ -388,6 +398,7 @@ function PowerDialog({ sessionId, onDone, onClose, notify }) {
  * 面板只显示。
  */
 function GuideDialog({ sessionId, hasData, onDone, onClose, notify }) {
+  const api = useApi()
   const [steps, setSteps] = React.useState(null)
   const [failure, setFailure] = React.useState('')
   const [done, setDone] = React.useState({})
@@ -652,34 +663,16 @@ const SHORTCUTS = [
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
     }
 
-    // The 编辑 menu lives in the panel, but copy/cut/paste/clear belong to the
-    // data grid (only it knows the selected rectangle). Rather than thread a
-    // ref through three components, the grid publishes a tiny command table and
-    // the menu calls into whichever grid is on screen.
-    let GRID_COMMANDS = null
-
-    function gridCommand(name, payload) {
-      const sink = GRID_COMMANDS
-      if (!sink || typeof sink[name] !== 'function') return false
-      return sink[name](payload) !== false
-    }
-
     const API_BASE = '/analytics/'
     const apiUrl = (path) => new URL(API_BASE + path, document.baseURI).toString()
 
-    // The open panel tells the host where the conversation lives, so relative
-    // paths and the file dialogs resolve against the session, not the server.
-    let ACTIVE_CWD
-
-    // Names this panel instance to the host. Two panels can show one workspace
+    // Names a panel instance to the host. Two panels can show one workspace
     // (the left column's launcher and a Session's tab both open the same
     // docId), each with its own rows and undo stack: without a name the second
     // writer silently wins and the first one never learns its grid is stale.
-    // Which window is this? Kept in localStorage so the same browser keeps the
-    // same name across reloads (a fresh name every time made "another window"
-    // impossible to tell apart from "me, five minutes ago"), plus a per-tab
-    // suffix so two windows of that browser are still distinct.
-    const WRITER = (() => {
+    // Kept in localStorage so the same browser keeps the same base across
+    // reloads, plus a per-instance suffix for separate panels.
+    function createWriter() {
       let base = ''
       try { base = localStorage.getItem('ap.writerBase') ?? '' } catch { /* private mode */ }
       if (!/^panel-[a-z0-9]{6,12}$/.test(base)) {
@@ -687,7 +680,7 @@ const SHORTCUTS = [
         try { localStorage.setItem('ap.writerBase', base) } catch { /* private mode */ }
       }
       return `${base}-${Math.random().toString(36).slice(2, 6)}`
-    })()
+    }
     // The revision this panel last saw. Writes carry it so the host can refuse a
     // change made on top of data this window has not read.
     const REVISION_GUARDED = new Set([
@@ -695,15 +688,23 @@ const SHORTCUTS = [
       'api/flip', 'api/restructure', 'api/merge', 'api/missing', 'api/replace',
       'api/mrset', 'api/valuelabels', 'api/duplicates', 'api/outliers',
     ])
-    let KNOWN_REVISION = null
+
+    // The module factory runs once per page, so per-panel state lives here and
+    // is attached to one App instance (see scopeRef / ApiScopeContext). Panels
+    // on different documents must not leak revisions, cwd, grid selection,
+    // menu actions or export payloads into each other.
+    function createApiScope() {
+      return { writer: createWriter(), knownRevision: null, activeCwd: undefined, gridCommands: null, itemCsv: null }
+    }
+    const DEFAULT_SCOPE = createApiScope()
 
     // A hung request used to freeze the panel for good: the poll skipped while
     // busy and never ran again. Every call gets a deadline instead.
     const API_TIMEOUT_MS = 180000
 
-    async function api(path, body) {
-      const base = body !== undefined && ACTIVE_CWD && body.cwd === undefined
-        ? { ...body, cwd: ACTIVE_CWD }
+    async function apiRequest(scope, path, body) {
+      const base = body !== undefined && scope.activeCwd && body.cwd === undefined
+        ? { ...body, cwd: scope.activeCwd }
         : body
       // Every POST names the panel that sent it; the host records it on writes
       // so the other window can be told that its copy is stale.
@@ -711,9 +712,9 @@ const SHORTCUTS = [
       const payload = named
         ? {
           ...base,
-          writer: WRITER,
-          ...(KNOWN_REVISION !== null && REVISION_GUARDED.has(path) && base.baseRevision === undefined && base.force !== true
-            ? { baseRevision: KNOWN_REVISION }
+          writer: scope.writer,
+          ...(scope.knownRevision !== null && REVISION_GUARDED.has(path) && base.baseRevision === undefined && base.force !== true
+            ? { baseRevision: scope.knownRevision }
             : {}),
         }
         : base
@@ -751,18 +752,22 @@ const SHORTCUTS = [
         // very request with force, so the button needs the request itself, not
         // a copy of the values it happened to carry.
         if (error.conflict && body !== undefined) {
-          error.retry = () => api(path, { ...body, force: true })
+          error.retry = () => apiRequest(scope, path, { ...body, force: true })
         }
         // The losing state is the true one: a retry has to be based on it.
-        if (error.state && Number.isFinite(Number(error.state.revision))) KNOWN_REVISION = Number(error.state.revision)
+        if (error.state && Number.isFinite(Number(error.state.revision))) scope.knownRevision = Number(error.state.revision)
         throw error
       }
       // Every answer that carries a state keeps this panel's idea of the
       // revision fresh, so the next write is checked against what it has
       // actually read rather than against the previous render.
       const answered = value?.state ?? value?.result?.state
-      if (answered && Number.isFinite(Number(answered.revision))) KNOWN_REVISION = Number(answered.revision)
+      if (answered && Number.isFinite(Number(answered.revision))) scope.knownRevision = Number(answered.revision)
       return value
+    }
+
+    function api(path, body) {
+      return apiRequest(DEFAULT_SCOPE, path, body)
     }
 
     /**
@@ -1463,6 +1468,14 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
     // 只让最上层的对话框响应 Esc/Tab：子对话框叠在父对话框上时两者都能收到 keydown。
     const MODAL_STACK = []
 
+    function hiddenByAncestor(node) {
+      for (let current = node; current && current.nodeType === 1; current = current.parentElement) {
+        if (current.hasAttribute?.('hidden') || current.hasAttribute?.('inert') || current.inert === true) return true
+        if (current.getAttribute?.('aria-hidden') === 'true') return true
+      }
+      return false
+    }
+
     // SPSS's dialog footer runs 确定 / 粘贴 / 重置 / 取消 / 帮助, left to right,
     // with 确定 carrying the double border. 粘贴/重置/帮助 only appear for the
     // dialogs that can actually honour them (the analysis dialogs), because a
@@ -1476,12 +1489,31 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       const cancelRef = useRef(onCancel)
       cancelRef.current = onCancel
       const entryRef = useRef(null)
+      const [covered, setCovered] = useState(false)
       useEffect(() => {
+        const node = dialogRef.current
+        if (!node) return undefined
+        const sync = () => {
+          const next = hiddenByAncestor(node)
+          setCovered((previous) => (previous === next ? previous : next))
+        }
+        sync()
+        const Observer = typeof MutationObserver === 'function' ? MutationObserver : window.MutationObserver
+        if (typeof Observer !== 'function') return undefined
+        const observer = new Observer(sync)
+        for (let current = node.parentElement; current; current = current.parentElement) {
+          observer.observe(current, { attributes: true, attributeFilter: ['hidden', 'inert', 'aria-hidden'] })
+        }
+        return () => observer.disconnect()
+      }, [])
+      useEffect(() => {
+        if (covered) return undefined
+        const node = dialogRef.current
+        if (!node || hiddenByAncestor(node)) return undefined
         const entry = { current: null }
         entryRef.current = entry
         MODAL_STACK.push(entry)
         const previous = document.activeElement
-        const node = dialogRef.current
         if (node && !node.contains(document.activeElement)) {
           const first = node.querySelector('input, select, textarea, button:not([disabled]), a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])')
           if (first?.focus) first.focus()
@@ -1518,11 +1550,16 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
           document.removeEventListener('keydown', onKey, true)
           const at = MODAL_STACK.lastIndexOf(entry)
           if (at >= 0) MODAL_STACK.splice(at, 1)
-          if (previous && typeof previous.focus === 'function' && previous.isConnected) previous.focus()
+          if (previous && typeof previous.focus === 'function' && previous.isConnected && !hiddenByAncestor(previous)) previous.focus()
         }
-      }, [])
+      }, [covered])
       return h('div', { className: 'ap-modal-mask', onMouseDown: (event) => { if (event.target === event.currentTarget) onCancel?.() } },
-        h('div', { className: `ap-modal ${wide ? 'ap-wide' : ''}`, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, ref: dialogRef, tabIndex: -1 },
+        h('div', {
+          className: `ap-modal ${wide ? 'ap-wide' : ''}`,
+          ...(covered ? {} : { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId }),
+          ref: dialogRef,
+          tabIndex: -1,
+        },
           h('div', { className: 'ap-modal-title', id: titleId }, title),
           h('div', { className: 'ap-modal-body' }, children),
           h('div', { className: 'ap-modal-foot' },
@@ -2129,7 +2166,6 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
       globalThis.__AP_TEST_HOOKS__.tr = tr
       globalThis.__AP_TEST_HOOKS__.setDictionary = setDictionary
       globalThis.__AP_TEST_HOOKS__.h = h
-      globalThis.__AP_TEST_HOOKS__.gridCommand = gridCommand
       globalThis.__AP_TEST_HOOKS__.flattenCommands = flattenCommands
       globalThis.__AP_TEST_HOOKS__.foreignWriteNotice = foreignWriteNotice
       globalThis.__AP_TEST_HOOKS__.freshDialogFlags = freshDialogFlags
@@ -2236,6 +2272,7 @@ body[data-ds-dark-theme] .ap-hl-num { color:#c3a6e8; }
     }
 
     function ValueLabelDialog({ variables, initial, onClose, onAssign, setBrowser, pendingFile, fileToken }) {
+      const api = useApi()
       const [target, setTarget] = useState(initial ?? variables[0]?.name ?? '')
       const [text, setText] = useState('')
       const [fileName, setFileName] = useState(null)
@@ -3681,10 +3718,6 @@ function normalizeChoices(list) {
      * is cheap enough to redo on each render; it exists so 「查找过程」 can offer
      * SPSS's Search-for-a-procedure without a second registry to keep in sync.
      */
-    // 菜单树只在菜单栏那一段 render 里存在，而对话框在另一个组件里渲染，
-    // 所以把最近一次渲染的菜单树留在模块作用域，供「查找过程」读取。
-    let MENU_SOURCE = []
-
     function flattenCommands(menus, top = '', parent = '') {
       const found = []
       for (const menu of menus ?? []) {
@@ -5507,7 +5540,7 @@ function normalizeChoices(list) {
     const SPARE_COLUMN_WIDTH = 96
     const SPARE_ROWS = 40
 
-    function DataGrid({ variables, rows, total, onLoadMore, onEdit, selected, onSelect, showLabels, gridLines = true, widths = {}, onWidth, onPaste, onNewVariable, onMoveVariable, onCellMenu, rowHeight: rowHeightProp = 22, freeze = { rows: true, cols: true } }) {
+    function DataGrid({ variables, rows, rowOffset = 0, total, commandScope = null, pageVersion = 0, selectionEpoch = 0, onLoadMore, onEdit, selected, onSelect, showLabels, gridLines = true, widths = {}, onWidth, onPaste, onNewVariable, onMoveVariable, onCellMenu, rowHeight: rowHeightProp = 22, freeze = { rows: true, cols: true } }) {
       // SPSS lines every cell up by the variable's own alignment setting: the
       // sheet defaults to right for numbers and left for text, and switching a
       // variable to 「左」 must win over that default.
@@ -5520,7 +5553,7 @@ function normalizeChoices(list) {
       // and every header row is one line tall, so only the left offset needs
       // measuring per column.
       const [freezeX, setFreezeX] = useState(52)
-      const [spare, setSpare] = useState(null)
+      const [spareState, setSpareState] = useState(null)
       const measureFreeze = useCallback(() => {
         const head = wrapRef.current?.querySelector('.ap-grid thead .ap-rownum')
         if (head) setFreezeX(head.getBoundingClientRect().width || 52)
@@ -5541,17 +5574,33 @@ function normalizeChoices(list) {
         observer.observe(node)
         return () => observer.disconnect()
       }, [])
-      const [editing, setEditing] = useState(null) // {row, column, value}
+      const [editingState, setEditingState] = useState(null) // {row, column, value, pageKey}
       const rowHeight = rowHeightProp
       const [window_, setWindow] = useState({ start: 0, end: 60 })
       const containerHeight = wrapRef.current?.clientHeight ?? 480
+      const pageKey = pageVersion + ':' + rowOffset
+      const pageKeyRef = useRef(pageKey)
+      pageKeyRef.current = pageKey
+      const setEditing = useCallback((next) => {
+        setEditingState(next === null ? null : { ...next, pageKey })
+      }, [pageKey])
+      const setSpare = useCallback((next) => {
+        setSpareState(next === null ? null : { ...next, pageKey })
+      }, [pageKey])
+      const editing = editingState && editingState.pageKey === pageKey ? editingState : null
+      const spare = spareState && spareState.pageKey === pageKey ? spareState : null
+      const editStillCurrent = (entry) => Boolean(entry && entry.pageKey === pageKeyRef.current)
+      useLayoutEffect(() => {
+        setEditingState(null)
+        setSpareState(null)
+      }, [pageVersion, rowOffset])
 
       const onScroll = (event) => {
         const top = event.currentTarget.scrollTop
-        const start = Math.max(0, Math.floor(top / rowHeight) - 8)
+        const start = Math.max(0, Math.floor((top - rowOffset * rowHeight) / rowHeight) - 8)
         const visible = Math.ceil((event.currentTarget.clientHeight || containerHeight) / rowHeight) + 16
         setWindow({ start, end: start + visible })
-        if (rows.length < total && top + event.currentTarget.clientHeight >= (rows.length - 8) * rowHeight) onLoadMore?.()
+        if (rowOffset + rows.length < total && top + event.currentTarget.clientHeight >= (rowOffset + rows.length - 8) * rowHeight) onLoadMore?.()
       }
 
       const start = window_.start
@@ -5563,14 +5612,47 @@ function normalizeChoices(list) {
       // SPSS-style multiple selection: click, Ctrl+click for extra cells,
       // Shift+click for a rectangle, Ctrl+A for everything, Ctrl+C to copy.
       const [selection, setSelection] = useState(null)
+      const fallbackSelection = selected && Number.isInteger(selected.row) && Number.isInteger(selected.column)
+        ? { anchor: { row: selected.row, column: selected.column }, focus: { row: selected.row, column: selected.column }, extras: [] }
+        : null
+      const effectiveSelection = selection ?? fallbackSelection
+      // App owns the current cell; page switches and programmatic jumps bump
+      // selectionEpoch so the grid's rectangle selection never keeps a local
+      // row index from the previous page.
+      useEffect(() => {
+        if (selected && Number.isInteger(selected.row) && Number.isInteger(selected.column)
+          && selected.row >= 0 && selected.row < rows.length) {
+          setSelection({ anchor: { row: selected.row, column: selected.column }, focus: { row: selected.row, column: selected.column }, extras: [] })
+        } else {
+          setSelection(null)
+        }
+      }, [selectionEpoch, pageVersion, rowOffset])
+      // Jumping to a case or a find match cannot query the DOM for the target
+      // row: it is outside the virtual window until this effect moves it in.
+      useLayoutEffect(() => {
+        const wrap = wrapRef.current
+        if (!wrap) return
+        const viewport = wrap.clientHeight || containerHeight || 480
+        const span = Math.max(1, Math.ceil(viewport / rowHeight) + 16)
+        const valid = selected && Number.isInteger(selected.row) && Number.isInteger(selected.column)
+          && selected.row >= 0 && selected.row < rows.length
+        if (valid) {
+          const first = Math.max(0, selected.row - 8)
+          setWindow({ start: first, end: first + span })
+          wrap.scrollTop = Math.max(0, (rowOffset + selected.row) * rowHeight - Math.floor((viewport - rowHeight) / 2))
+        } else {
+          setWindow({ start: 0, end: span })
+          wrap.scrollTop = 0
+        }
+      }, [pageVersion, rowOffset, selectionEpoch])
       const keyOf = (row, column) => `${row}:${column}`
       const inSelection = (row, column) => {
-        if (!selection) return false
-        const { anchor, focus } = selection
+        if (!effectiveSelection) return false
+        const { anchor, focus } = effectiveSelection
         const [r1, r2] = [Math.min(anchor.row, focus.row), Math.max(anchor.row, focus.row)]
         const [c1, c2] = [Math.min(anchor.column, focus.column), Math.max(anchor.column, focus.column)]
         if (row >= r1 && row <= r2 && column >= c1 && column <= c2) return true
-        return (selection.extras ?? []).includes(keyOf(row, column))
+        return (effectiveSelection.extras ?? []).includes(keyOf(row, column))
       }
       const selectCell = (row, column, event) => {
         const additive = event.ctrlKey || event.metaKey
@@ -5609,7 +5691,7 @@ function normalizeChoices(list) {
           if (!cell) return
           const variable = variables[cell.column]
           if (!variable) return
-          if (cell.row >= (total ?? rows.length)) {
+          if (rowOffset + cell.row >= (total ?? (rowOffset + rows.length))) {
             event.preventDefault()
             setSpare({ row: cell.row, column: cell.column, variable: variable.name, value: event.key })
             return
@@ -5619,10 +5701,10 @@ function normalizeChoices(list) {
         }
         wrap.addEventListener('keydown', onKey)
         return () => wrap.removeEventListener('keydown', onKey)
-      }, [editing, spare, selected, selection, variables, rows.length, total])
+      }, [editing, spare, selected, selection, variables, rows.length, total, rowOffset])
       const selectionText = () => {
-        if (!selection) return ''
-        const { anchor, focus } = selection
+        if (!effectiveSelection) return ''
+        const { anchor, focus } = effectiveSelection
         const rowsIn = [Math.min(anchor.row, focus.row), Math.max(anchor.row, focus.row)]
         const columnsIn = [Math.min(anchor.column, focus.column), Math.max(anchor.column, focus.column)]
         const out = []
@@ -5666,14 +5748,14 @@ function normalizeChoices(list) {
       // 清除/剪切 blanks the rectangle through the same host route a paste
       // uses, so one undo step covers the whole block.
       const clearSelection = () => {
-        if (!selection) return false
-        const { anchor, focus } = selection
+        if (!effectiveSelection) return false
+        const { anchor, focus } = effectiveSelection
         const [r1, r2] = [Math.min(anchor.row, focus.row), Math.max(anchor.row, focus.row)]
         const [c1, c2] = [Math.min(anchor.column, focus.column), Math.max(anchor.column, focus.column)]
         const cells = []
         for (let row = r1; row <= r2 && row < rows.length; row += 1) {
           for (let column = c1; column <= c2 && column < variables.length; column += 1) {
-            cells.push({ row, variable: variables[column].name, value: null })
+            cells.push({ row: rowOffset + row, variable: variables[column].name, value: null })
           }
         }
         if (cells.length === 0) return false
@@ -5681,7 +5763,8 @@ function normalizeChoices(list) {
         return true
       }
       const pasteFromClipboard = async () => {
-        if (!selection || !navigator.clipboard?.readText) return
+        const active = effectiveSelection
+        if (!active || !navigator.clipboard?.readText) return
         let text = ''
         try { text = await navigator.clipboard.readText() } catch { return }
         if (!text) return
@@ -5689,8 +5772,8 @@ function normalizeChoices(list) {
         let lines = text.replace(/\r\n?/g, '\n').split('\n')
         while (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
         if (htmlGrid) lines = htmlGrid.map((line) => line.join('\t'))
-        const startRow = Math.min(selection.anchor.row, selection.focus.row)
-        const startColumn = Math.min(selection.anchor.column, selection.focus.column)
+        const startRow = rowOffset + Math.min(active.anchor.row, active.focus.row)
+        const startColumn = Math.min(active.anchor.column, active.focus.column)
         const cells = []
         // Columns past the last variable are named V<n> by the host, which
         // appends them when `extend` is set; the same for cases past the end.
@@ -5775,7 +5858,7 @@ function normalizeChoices(list) {
       const scrollToRow = (row) => {
         const element = wrapRef.current
         if (!element) return
-        const top = row * rowHeight
+        const top = (rowOffset + row) * rowHeight
         const header = 26
         if (top < element.scrollTop + header) element.scrollTop = Math.max(0, top - header)
         else if (top + rowHeight > element.scrollTop + element.clientHeight) element.scrollTop = top + rowHeight - element.clientHeight
@@ -5788,6 +5871,7 @@ function normalizeChoices(list) {
         const row = Math.max(0, Math.min(maxRow, base.row + dRow))
         const column = Math.max(0, Math.min(variables.length - 1, base.column + dCol))
         onSelect?.({ row, column })
+        setSelection({ anchor: { row, column }, focus: { row, column }, extras: [] })
         scrollToRow(row)
       }
 
@@ -5799,19 +5883,19 @@ function normalizeChoices(list) {
       // one registered at mount always calls the newest closure.
       const liveRef = useRef({})
       liveRef.current = {
-        selection,
+        selection: effectiveSelection,
         copy: () => {
-          if (!selection) return false
+          if (!effectiveSelection) return false
           copyText(selectionText()).catch(() => { /* clipboard blocked */ })
           return true
         },
         cut: async () => {
-          if (!selection) return false
+          if (!effectiveSelection) return false
           await copyText(selectionText()).catch(() => { /* clipboard blocked */ })
           return clearSelection()
         },
         paste: async () => {
-          if (!selection) return false
+          if (!effectiveSelection) return false
           await pasteFromClipboard()
           return true
         },
@@ -5825,10 +5909,11 @@ function normalizeChoices(list) {
           clear: () => liveRef.current.clear(),
           hasSelection: () => Boolean(liveRef.current.selection),
         }
-        GRID_COMMANDS = commands
-        return () => { if (GRID_COMMANDS === commands) GRID_COMMANDS = null }
-      }, [])
+        if (commandScope) commandScope.gridCommands = commands
+        return () => { if (commandScope && commandScope.gridCommands === commands) commandScope.gridCommands = null }
+      }, [commandScope])
 
+      const spareBase = Math.max((total ?? 0) - rowOffset, rows.length)
       const onKeyDown = (event) => {
         if (editing || !variables.length) return
         const base = selected ?? { row: 0, column: 0 }
@@ -5837,12 +5922,12 @@ function normalizeChoices(list) {
           setSelection({ anchor: { row: 0, column: 0 }, focus: { row: Math.max(0, rows.length - 1), column: variables.length - 1 }, extras: [] })
           return
         }
-        if ((event.ctrlKey || event.metaKey) && (event.key === 'c' || event.key === 'C') && selection) {
+        if ((event.ctrlKey || event.metaKey) && (event.key === 'c' || event.key === 'C') && effectiveSelection) {
           event.preventDefault()
           copyText(selectionText()).catch(() => { /* clipboard blocked */ })
           return
         }
-        if ((event.ctrlKey || event.metaKey) && (event.key === 'x' || event.key === 'X') && selection) {
+        if ((event.ctrlKey || event.metaKey) && (event.key === 'x' || event.key === 'X') && effectiveSelection) {
           event.preventDefault()
           copyText(selectionText()).then(() => clearSelection()).catch(() => { /* clipboard blocked */ })
           return
@@ -5865,15 +5950,15 @@ function normalizeChoices(list) {
         }
         else if (event.key === 'Enter' || event.key === 'F2') {
           event.preventDefault()
-          if (base.row < (total ?? 0)) setEditing({ row: base.row, column: base.column })
-          else onEdit?.(Math.max(total ?? 0, rows.length), variables[base.column].name, '', { focus: true })
+          if (rowOffset + base.row < (total ?? 0)) setEditing({ row: base.row, column: base.column })
+          else onEdit?.(spareBase, variables[base.column].name, '', { focus: true })
         } else if (event.key === 'Delete' || event.key === 'Backspace') {
           event.preventDefault()
-          if (base.row < (total ?? 0)) onEdit?.(base.row, variables[base.column].name, '', { focus: true })
+          if (rowOffset + base.row < (total ?? 0)) onEdit?.(base.row, variables[base.column].name, '', { focus: true })
         } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
           // Typing straight into the selected cell, no F2 first.
           const target = selected
-          if (target && target.row < (total ?? 0) && variables[target.column]) {
+          if (target && rowOffset + target.row < (total ?? 0) && variables[target.column]) {
             event.preventDefault()
             setEditing({ row: target.row, column: target.column, value: event.key })
           }
@@ -5964,18 +6049,19 @@ function normalizeChoices(list) {
             // A spacer cell inherits the grid's cell padding/border, so an
             // empty row still measures one full row tall; when nothing is
             // scrolled it must not exist at all.
-            start > 0
-              ? h('tr', { 'aria-hidden': 'true', style: { height: start * rowHeight } },
-                h('td', { colSpan: columnCount, className: 'ap-spacer', style: { height: start * rowHeight } }, ''))
+            rowOffset + start > 0
+              ? h('tr', { 'aria-hidden': 'true', style: { height: (rowOffset + start) * rowHeight } },
+                h('td', { colSpan: columnCount, className: 'ap-spacer', style: { height: (rowOffset + start) * rowHeight } }, ''))
               : null,
             Array.from({ length: end - start }, (_, offset) => {
               const rowIndex = start + offset
+              const globalRow = rowOffset + rowIndex
               const row = rows[rowIndex] ?? []
               // Shade on the displayed case number (1-based, odd rows plain), so
               // blank rows after the last case never look like an extra record.
-              return h('tr', { key: rowIndex, className: rowIndex % 2 === 1 ? 'ap-striped' : '' },
+              return h('tr', { key: rowIndex, className: globalRow % 2 === 1 ? 'ap-striped' : '' },
                 // The first number column stays put next to the row numbers.
-                h('td', { className: 'ap-rownum' }, String(rowIndex + 1)),
+                h('td', { className: 'ap-rownum' }, String(globalRow + 1)),
                 variables.map((variable, column) => {
                   const isEditing = editing && editing.row === rowIndex && editing.column === column
                   const value = row[column]
@@ -5995,11 +6081,13 @@ function normalizeChoices(list) {
                         },
                         defaultValue: spare.value,
                         onBlur: (event) => {
+                          if (!editStillCurrent(spare)) return
                           const text = event.target.value
                           setSpare(null)
                           if (text) onEdit?.(rowIndex, variable.name, labelToValue(variable, text), { focus: true })
                         },
                         onKeyDown: (event) => {
+                          if (!editStillCurrent(spare)) return
                           if (event.key === 'Enter') {
                             event.preventDefault()
                             const text = event.currentTarget.value
@@ -6026,14 +6114,16 @@ function normalizeChoices(list) {
                     // typing into the cell itself.
                     const seed = typeof editing.value === 'string' ? editing.value : null
                     const commit = (text) => {
+                      if (!editStillCurrent(editing)) return
                       onEdit?.(rowIndex, variable.name, labelToValue(variable, text), { focus: true })
                       setEditing(null)
                     }
                     const commitAndMove = (text, dRow, dCol) => {
+                      if (!editStillCurrent(editing)) return
                       onEdit?.(rowIndex, variable.name, labelToValue(variable, text), { focus: true })
                       setEditing(null)
                       const nextRow = rowIndex + dRow
-                      if (nextRow >= (total ?? rows.length)) {
+                      if (rowOffset + nextRow >= (total ?? (rowOffset + rows.length))) {
                         // Past the last case the blank rows take over, so a
                         // column can be typed in one Enter at a time.
                         const column0 = Math.max(0, Math.min(variables.length - 1, column + dCol))
@@ -6059,7 +6149,7 @@ function normalizeChoices(list) {
                         onKeyDown: (event) => {
                           if (event.key === 'Enter') { event.preventDefault(); commitAndMove(event.currentTarget.value, 1, 0) }
                           else if (event.key === 'Tab') { event.preventDefault(); commitAndMove(event.currentTarget.value, 0, event.shiftKey ? -1 : 1) }
-                          else if (event.key === 'Escape') setEditing(null)
+                          else if (event.key === 'Escape') { if (editStillCurrent(editing)) setEditing(null) }
                         },
                       }))
                   }
@@ -6109,8 +6199,14 @@ function normalizeChoices(list) {
                       if (typeof spare.value === 'string') { element.value = spare.value; element.setSelectionRange(spare.value.length, spare.value.length) }
                     },
                     defaultValue: typeof spare.value === 'string' ? spare.value : '',
-                    onBlur: (event) => { const text = event.target.value; setSpare(null); if (text) onNewVariable?.(offset, text, rowIndex) },
+                    onBlur: (event) => {
+                      if (!editStillCurrent(spare)) return
+                      const text = event.target.value
+                      setSpare(null)
+                      if (text) onNewVariable?.(offset, text, rowIndex)
+                    },
                     onKeyDown: (event) => {
+                      if (!editStillCurrent(spare)) return
                       if (event.key === 'Enter') {
                         const text = event.currentTarget.value
                         if (text) onNewVariable?.(offset, text, rowIndex)
@@ -6123,20 +6219,20 @@ function normalizeChoices(list) {
             // case is already rendered it must vanish: an empty <tr> still
             // draws a one-row-tall band, which is exactly the phantom blank
             // line users saw between the last case and the first empty row.
-            (total - end) > 0
-              ? h('tr', { 'aria-hidden': 'true', className: 'ap-spacer-row', style: { height: (total - end) * rowHeight } },
-                h('td', { colSpan: columnCount, className: 'ap-spacer', style: { height: (total - end) * rowHeight } }, ''))
+            ((total ?? 0) - (rowOffset + end)) > 0
+              ? h('tr', { 'aria-hidden': 'true', className: 'ap-spacer-row', style: { height: ((total ?? 0) - (rowOffset + end)) * rowHeight } },
+                h('td', { colSpan: columnCount, className: 'ap-spacer', style: { height: ((total ?? 0) - (rowOffset + end)) * rowHeight } }, ''))
               : null,
-            Array.from({ length: SPARE_ROWS }, (unused, offset) => h('tr', { key: `__spare-row-${offset}`, className: 'ap-blank-row' },
-              h('td', { className: 'ap-rownum ap-spare-num' }, String((total ?? 0) + offset + 1)),
+            Array.from({ length: SPARE_ROWS }, (unused, spareIndex) => h('tr', { key: `__spare-row-${spareIndex}`, className: 'ap-blank-row' },
+              h('td', { className: 'ap-rownum ap-spare-num' }, String((total ?? 0) + spareIndex + 1)),
               variables.map((variable, column) => h('td', {
                 key: variable.name,
                 className: `${alignOf(variable)} ap-spare`,
                 title: '这一行还不是个案：双击或直接输入会新建个案',
-                onDoubleClick: () => onEdit?.(Math.max(total ?? 0, rows.length) + offset, variable.name, '', { focus: true }),
+                onDoubleClick: () => onEdit?.(spareBase + spareIndex, variable.name, '', { focus: true }),
                 onClick: () => {
                   wrapRef.current?.focus()
-                  onSelect?.({ row: Math.max(total ?? 0, rows.length) + offset, column })
+                  onSelect?.({ row: spareBase + spareIndex, column })
                 },
               }, '')),
               Array.from({ length: spareCount }, (unused, inner) => h('td', { key: `__spare-${inner}`, className: 'ap-spare' }, '')))))))
@@ -6832,7 +6928,7 @@ function normalizeChoices(list) {
       picks = null, onTogglePick = null, onReportExport = null,
       onReplayRun = null, onInsertRunSyntax = null,
       onEditTable = () => {}, onPairwise = () => {}, onRoc = () => {},
-      onExportItem = () => {}, pngScale = 1, onPickScale = () => {}, onRedrawChart = () => {}, setBrowser,
+      onExportItem = () => {}, pngScale = 1, onPickScale = () => {}, onRedrawChart = () => {}, setBrowser, itemCsvRef,
     }) {
       const [active, setActive] = useState(null)
       // Which big tables the user asked to see in full. View-only, like the
@@ -7083,7 +7179,7 @@ function normalizeChoices(list) {
                     title: '选一个路径保存这张表（不进浏览器下载目录）',
                     onClick: () => {
                       const name = (caption || item.title || 'table').replace(/[\\/:*?"<>|]/g, '_')
-                      ITEM_CSV_PENDING = { name, text: csv() }
+                      if (itemCsvRef) itemCsvRef.current = { name, text: csv() }
                       setBrowser({ mode: 'itemCsv', format: 'csv', title: name })
                     },
                   }, '导出 CSV…'),
@@ -7420,6 +7516,7 @@ function normalizeChoices(list) {
     }
 
     function FileBrowser({ onPick, onClose, initialPath, extra = null, title = '选择文件' }) {
+      const api = useApi()
       const [path, setPath] = useState(initialPath || '')
       const [entries, setEntries] = useState([])
       const [error, setError] = useState(null)
@@ -7467,8 +7564,6 @@ function normalizeChoices(list) {
           }, `${entry.dir ? '📁' : '📄'} ${entry.name}`)))
       )
     }
-
-    let ITEM_CSV_PENDING = null
 
     function basenameOf(path) {
       const text = typeof path === 'string' ? path : ''
@@ -7624,6 +7719,14 @@ function normalizeChoices(list) {
     function App({ ctx, scope, tab, visible = true }) {
       ensureStyle()
       const baseSessionId = scope?.sessionId
+      const scopeRef = useRef(null)
+      if (!scopeRef.current) scopeRef.current = createApiScope()
+      const api = useCallback((path, body) => apiRequest(scopeRef.current, path, body), [])
+      const gridCommand = (name, payload) => {
+        const sink = scopeRef.current.gridCommands
+        if (!sink || typeof sink[name] !== 'function') return false
+        return sink[name](payload) !== false
+      }
       // The preset this session was created under. The projection snapshot is
       // cached by the host, so this is a cheap read per render, not a poll; a
       // preset cannot change inside a live session. null = unknown = say nothing.
@@ -7721,7 +7824,7 @@ function normalizeChoices(list) {
         }
       }, [ctx, baseSessionId])
       const sessionCwd = readSessionCwd()
-      if (sessionCwd) ACTIVE_CWD = sessionCwd
+      scopeRef.current.activeCwd = sessionCwd
       const stateUrl = useCallback((id) => `api/state?sessionId=${encodeURIComponent(id)}`
         + (sessionCwd ? `&cwd=${encodeURIComponent(sessionCwd)}` : ''), [sessionCwd])
       // The poll asks for this instead: the full state carries every output
@@ -7995,8 +8098,34 @@ function normalizeChoices(list) {
         })
       }, [])
       const [rows, setRows] = useState([])
+      const [rowOffset, setRowOffset] = useState(0)
       const [total, setTotal] = useState(0)
       const [selected, setSelected] = useState(null)
+      const [pageVersion, setPageVersion] = useState(0)
+      const [selectionEpoch, setSelectionEpoch] = useState(0)
+      const itemCsvRef = useRef(null)
+      const selectProgrammatic = useCallback((next) => {
+        setSelected(next)
+        setSelectionEpoch((value) => value + 1)
+      }, [])
+      const replacePage = useCallback((page, offset, options = {}) => {
+        setRows(page.rows)
+        setRowOffset(offset)
+        setTotal(page.total)
+        setPageVersion((value) => value + 1)
+        if (options.keepSelection !== true) {
+          setSelected(null)
+          setSelectionEpoch((value) => value + 1)
+        }
+      }, [])
+      const clearRows = useCallback(() => {
+        setRows([])
+        setRowOffset(0)
+        setTotal(0)
+        setPageVersion((value) => value + 1)
+        setSelected(null)
+        setSelectionEpoch((value) => value + 1)
+      }, [])
       // Each document keeps its own syntax draft: a script belongs to the
       // dataset it was written for, and switching tabs must not carry it over
       // (that once made the .sps text follow every other tab).
@@ -8134,15 +8263,15 @@ function normalizeChoices(list) {
           lastWrite.current = { revision, writer }
           return
         }
-        const notice = foreignWriteNotice(seen, st, WRITER)
+        const notice = foreignWriteNotice(seen, st, scopeRef.current.writer)
         if (notice) {
           notify(notice)
           // The state carries shape and metadata; the cells on screen came from
           // api/rows, so the values have to be re-read or the notice would sit
           // on top of a grid that still shows the numbers the other window just
           // replaced.
-          loadRows(0, Math.max(500, rows.length))
-            .then((page) => { setRows(page.rows); setTotal(page.total) })
+          loadRows(0, Math.max(500, rowOffset + rows.length))
+            .then((page) => { replacePage(page, 0) })
             .catch(() => { /* the next interaction will read them anyway */ })
         }
         lastWrite.current = { revision, writer }
@@ -8162,9 +8291,8 @@ function normalizeChoices(list) {
       }
 
       const reloadRows = async () => {
-        const page = await loadRows(0, Math.max(500, rows.length))
-        setRows(page.rows)
-        setTotal(page.total)
+        const page = await loadRows(0, Math.max(500, rowOffset + rows.length))
+        replacePage(page, 0)
       }
 
       const resolveConflict = async (choice) => {
@@ -8203,13 +8331,11 @@ function normalizeChoices(list) {
         return value.page
       }, [sessionId])
 
-      const reloadFirstPage = useCallback(async ({ clearSelection = false, guard } = {}) => {
+      const reloadFirstPage = useCallback(async ({ guard } = {}) => {
         const page = await loadRows(0, 500)
         if (guard && !guard()) return
-        setRows(page.rows)
-        setTotal(page.total)
-        if (clearSelection) setSelected(null)
-      }, [loadRows])
+        replacePage(page, 0)
+      }, [loadRows, replacePage])
 
       /**
        * 打开内置示例数据。`replace` 为真时才允许换掉已经打开的数据集 ——
@@ -8248,6 +8374,7 @@ function normalizeChoices(list) {
         const target = cellMenu
         setCellMenu(null)
         if (!target) return
+        // cellMenu.row is already the global case index: onCellMenu adds rowOffset.
         const { row, variable } = target
         const run3 = async (label, work) => {
           setBusy(true)
@@ -8379,23 +8506,23 @@ function normalizeChoices(list) {
       }, [visible, baseSessionId, sessionId])
 
       useEffect(() => {
-        if (!st?.dataset) { setRows([]); setTotal(0); return }
+        if (!st?.dataset) { clearRows(); return }
         setTotal(st.dataset.caseCount)
         reloadFirstPage().catch((error) => notify(error.message))
-      }, [st?.dataset?.sourcePath, st?.dataset?.caseCount, reloadFirstPage])
+      }, [st?.dataset?.sourcePath, st?.dataset?.caseCount, reloadFirstPage, clearRows])
 
       // Two fast scrolls used to append the same page twice.
       const loadMoreBusy = useRef(false)
       const loadMore = useCallback(async () => {
-        if (loadMoreBusy.current || rows.length >= total) return
+        if (loadMoreBusy.current || rowOffset + rows.length >= total) return
         loadMoreBusy.current = true
         try {
-          const page = await loadRows(rows.length, 500)
-          setRows((current) => (current.length >= page.total ? current : [...current, ...page.rows]))
+          const page = await loadRows(rowOffset + rows.length, 500)
+          setRows((current) => (rowOffset + current.length >= page.total ? current : [...current, ...page.rows]))
         } finally {
           loadMoreBusy.current = false
         }
-      }, [rows.length, total, loadRows])
+      }, [rows.length, rowOffset, total, loadRows])
 
       // Jumping to a record loads that page and selects it, so the grid can
       // scroll straight to it (virtual windows are otherwise 500 rows long).
@@ -8404,15 +8531,11 @@ function normalizeChoices(list) {
         const offset = target - 1
         const from = Math.max(0, offset - 200)
         const page = await loadRows(from, 500)
-        setRows(page.rows)
+        replacePage(page, from, { keepSelection: true })
         const localOffset = Math.max(0, Math.min(page.rows.length - 1, offset - from))
-        setSelected({ row: localOffset, column })
+        selectProgrammatic({ row: localOffset, column })
         setView('data')
-        window.setTimeout(() => {
-          const cell = document.querySelector(`.ap-grid td[data-row="${localOffset}"]`)
-          if (cell) cell.scrollIntoView({ block: 'center' })
-        }, 60)
-      }, [total, loadRows])
+      }, [total, loadRows, replacePage, selectProgrammatic])
 
       const run = useCallback(async (text, persist, title, pairwise, regression, roc, exact, exactChi, contrasts) => {
         if (busyRef.current) return
@@ -8477,9 +8600,8 @@ function normalizeChoices(list) {
           setSt(stateOf(value))
           const result = value.result ?? {}
           if ((result.created ?? []).length > 0) {
-            const page = await loadRows(0, Math.max(500, rows.length))
-            setRows(page.rows)
-            setTotal(page.total)
+            const page = await loadRows(0, Math.max(500, rowOffset + rows.length))
+            replacePage(page, 0)
           }
           notify(tr('{0}：{1} 组重复、共 {2} 个个案{3}', tr(title ?? '标识重复个案'), result.groups ?? 0, result.duplicates ?? 0, (result.created ?? []).length ? tr('；已新增 {0}', result.created.join('、')) : ''))
           setDialog(null)
@@ -8488,7 +8610,7 @@ function normalizeChoices(list) {
         } finally {
           setBusy(false)
         }
-      }, [sessionId, loadRows, rows.length])
+      }, [sessionId, loadRows, rowOffset, rows.length, replacePage])
 
       const runOutliers = useCallback(async (payload, title) => {
         setBusy(true)
@@ -8497,9 +8619,8 @@ function normalizeChoices(list) {
           setSt(stateOf(value))
           const result = value.result ?? {}
           if ((result.created ?? []).length > 0) {
-            const page = await loadRows(0, Math.max(500, rows.length))
-            setRows(page.rows)
-            setTotal(page.total)
+            const page = await loadRows(0, Math.max(500, rowOffset + rows.length))
+            replacePage(page, 0)
           }
           const band = `${result.lowPercent ?? 5}%–${result.highPercent ?? 95}%`
           notify(tr('{0}：按 {1} 界值查出 {2} 处越界、落在 {3} 个个案上{4}', tr(title ?? '标识异常个案'), band, result.hits ?? 0, result.flagged ?? 0, (result.created ?? []).length ? tr('；已新增 {0}', result.created.join('、')) : ''))
@@ -8509,7 +8630,7 @@ function normalizeChoices(list) {
         } finally {
           setBusy(false)
         }
-      }, [sessionId, loadRows, rows.length])
+      }, [sessionId, loadRows, rowOffset, rows.length, replacePage])
 
       const runMissing = useCallback(async (payload, title) => {
         setBusy(true)
@@ -9265,9 +9386,17 @@ function normalizeChoices(list) {
         // it later can ask instead of dropping them silently.
         setDocs((list) => list.map((doc) => (doc.id === sessionId ? { ...doc, dirty: st?.dataset?.dirty === true } : doc)))
         setDocId(id)
-        setSelected({ row: 0, column: 0 })
         setView('data')
-      }, [sessionId, st?.dataset?.dirty])
+        clearRows()
+      }, [sessionId, st?.dataset?.dirty, clearRows])
+
+      const lastSessionRef = useRef(sessionId)
+      useEffect(() => {
+        if (lastSessionRef.current === sessionId) return
+        lastSessionRef.current = sessionId
+        scopeRef.current.knownRevision = null
+        clearRows()
+      }, [sessionId, clearRows])
 
       const closeDocNow = useCallback(async (id) => {
         try {
@@ -9297,13 +9426,11 @@ function normalizeChoices(list) {
         try {
           const value = await api('api/close', { sessionId })
           setSt(stateOf(value))
-          setRows([])
-          setTotal(0)
-          setSelected(null)
+          clearRows()
         } catch (error) {
           notify(error.message)
         }
-      }, [sessionId, notify])
+      }, [sessionId, notify, clearRows])
       const closeDoc = useCallback((id, dirty) => {
         const unsaved = dirty ?? (id === sessionId ? st?.dataset?.dirty === true : false)
         if (unsaved) {
@@ -9468,24 +9595,24 @@ function normalizeChoices(list) {
       }, [st, notify])
 
       const editCell = useCallback(async (row, variable, value, cause = null) => {
+        const target = rowOffset + row
         try {
           // Typing below the last case adds the missing cases first, the way
           // SPSS lets you keep entering data past the bottom of the sheet.
-          let target = row
-          if (row >= (st?.dataset?.caseCount ?? 0)) {
-            for (let index = st?.dataset?.caseCount ?? 0; index <= row; index += 1) {
+          if (target >= (st?.dataset?.caseCount ?? 0)) {
+            for (let index = st?.dataset?.caseCount ?? 0; index <= target; index += 1) {
               const appended = await api('api/case', { sessionId, action: 'append', values: {} })
               setSt(appended.state)
             }
-            target = row
           }
           const result = await api('api/cell', { sessionId, row: target, variable, value })
           setSt(result.state)
           setRows((current) => {
             const next = current.map((entry) => [...entry])
-            if (next[target]) {
+            const local = target - rowOffset
+            if (next[local]) {
               const column = result.state.dataset.variables.findIndex((entry) => entry.name === variable)
-              next[target][column] = result.result.value
+              next[local][column] = result.result.value
             }
             return next
           })
@@ -9496,7 +9623,7 @@ function normalizeChoices(list) {
         } catch (error) {
           writeFailed(error)
         }
-      }, [sessionId, st])
+      }, [sessionId, st, rowOffset])
 
       const runAnalysis = (key) => {
         const spec = ANALYSIS_SPECS[key]
@@ -9552,7 +9679,7 @@ function normalizeChoices(list) {
             { label: '清除', action: () => { if (!gridCommand('clear')) notify('先在数据视图里选中要清除的单元格'); } },
             { label: '粘贴变量…', action: () => pasteVariablesFromClipboard() },
             { sep: true },
-            { label: '转到个案…', action: () => setDialog({ kind: 'goto', value: String((selected?.row ?? 0) + 1) }) },
+            { label: '转到个案…', action: () => setDialog({ kind: 'goto', value: String(selected ? rowOffset + selected.row + 1 : 1) }) },
             { label: '转到变量…', action: () => setDialog({ kind: 'gotoVariable', value: '' }) },
             { sep: true },
             { label: '查找…（Ctrl+F）', action: () => setDialog({ kind: 'find', mode: 'find' }) },
@@ -9582,7 +9709,7 @@ function normalizeChoices(list) {
             { sep: true },
             { label: `${freezeRows ? '✓ ' : ''}冻结首行（表头）`, action: () => toggleFreeze('rows') },
             { label: `${freezeCols ? '✓ ' : ''}冻结首列（行号与第一个变量）`, action: () => toggleFreeze('cols') },
-            { label: '跳转到个案…', action: () => setDialog({ kind: 'goto', value: String((selected?.row ?? 0) + 1) }) },
+            { label: '跳转到个案…', action: () => setDialog({ kind: 'goto', value: String(selected ? rowOffset + selected.row + 1 : 1) }) },
             { sep: true },
             { label: '在输出中查找…', action: () => setDialog({ kind: 'outputSearch', value: outputQuery }) },
             { label: '结果句子…', action: () => setDialog({ kind: 'sentences' }) },
@@ -9608,7 +9735,7 @@ function normalizeChoices(list) {
             } },
             { label: '删除个案', action: async () => {
               if (!selected) { notify('先在数据视图里选中一个单元格'); return }
-              const value = await api('api/case', { sessionId, action: 'delete', row: selected.row })
+              const value = await api('api/case', { sessionId, action: 'delete', row: rowOffset + selected.row })
               setSt(stateOf(value))
               await reloadFirstPage({ clearSelection: true })
             } },
@@ -9819,8 +9946,6 @@ function normalizeChoices(list) {
         },
       ])
 
-      MENU_SOURCE = menus
-
       // 弹层默认贴在菜单按钮左边往右展开；侧栏只有 380–520px，靠「菜单在栏里的
       // 序号」猜放不放得下必然有一半是错的。开菜单时量一次真实位置：顶层弹层被夹回
       // 面板内，子菜单按剩余空间挑边，两边都放不下就压在弹层上 —— 宁可重叠，不可
@@ -9993,7 +10118,7 @@ function normalizeChoices(list) {
         return typeof root?.closest === 'function' && root.closest(RIGHTBAR_DROP_SELECTOR) !== null
       }
 
-      return h('div', {
+      return h(ApiScopeContext.Provider, { value: scopeRef.current }, h('div', {
         className: 'ap-root',
         ref: rootRef,
         style: { position: 'relative' },
@@ -10199,7 +10324,11 @@ function normalizeChoices(list) {
               : h(DataGrid, {
                 variables,
                 rows,
+                rowOffset,
                 total,
+                commandScope: scopeRef.current,
+                pageVersion,
+                selectionEpoch,
                 onLoadMore: loadMore,
                 onEdit: editCell,
                 selected,
@@ -10219,7 +10348,8 @@ function normalizeChoices(list) {
                     // but not the cells: patch the rows we already show, and
                     // reload the window when the paste changed the shape.
                     if (added.length > 0) {
-                      await loadRows(0, Math.max(500, rows.length))
+                      const page = await loadRows(0, Math.max(500, rowOffset + rows.length))
+                      replacePage(page, 0)
                     } else {
                       const byName = new Map((value.state?.dataset?.variables ?? st?.dataset?.variables ?? [])
                         .map((variable, column) => [variable.name, column]))
@@ -10227,7 +10357,8 @@ function normalizeChoices(list) {
                         const next = current.map((entry) => [...entry])
                         for (const cell of cells) {
                           const column = byName.get(cell.variable)
-                          if (next[cell.row] && column !== undefined) next[cell.row][column] = cell.value
+                          const local = cell.row - rowOffset
+                          if (next[local] && column !== undefined) next[local][column] = cell.value
                         }
                         return next
                       })
@@ -10250,10 +10381,10 @@ function normalizeChoices(list) {
                     const state = await refresh()
                     if (value !== undefined && value !== '') {
                       const lastRow = Math.max(0, (state?.dataset?.caseCount ?? 1) - 1)
-                      const target = Math.min(row ?? 0, lastRow)
+                      const target = Math.min(rowOffset + (row ?? 0), lastRow)
                       const fill = await api('api/cell', { sessionId, row: target, variable: name, value })
                       setSt(fill.state)
-                      setRows((current) => current.map((entry, line) => (line === target ? [...entry, fill.result.value] : entry)))
+                      setRows((current) => current.map((entry, line) => (line === target - rowOffset ? [...entry, fill.result.value] : entry)))
                     }
                   } catch (error) {
                     notify(error.message)
@@ -10269,7 +10400,7 @@ function normalizeChoices(list) {
                     notify(error.message)
                   }
                 },
-                onCellMenu: (target) => setCellMenu(target),
+                onCellMenu: (target) => setCellMenu({ ...target, row: rowOffset + target.row }),
               }))
             : view === 'variables'
               ? (st?.dataset
@@ -10344,6 +10475,7 @@ function normalizeChoices(list) {
                   items,
                   state: st ?? { id: sessionId },
                   setBrowser,
+                  itemCsvRef,
                   onEditChart: async (chart) => {
                     // Read the saved options first: the dialog must show what the
                     // chart currently looks like, otherwise 应用 silently clears it.
@@ -10915,7 +11047,7 @@ function normalizeChoices(list) {
           : null,
         dialog?.kind === 'commands'
           ? h(CommandFinderDialog, {
-            commands: flattenCommands(MENU_SOURCE),
+            commands: flattenCommands(menus),
             onRun: (action) => { setDialog(null); void action() },
             onClose: () => setDialog(null),
           })
@@ -11030,13 +11162,14 @@ function normalizeChoices(list) {
                 if (!match) { notify('没有找到匹配的内容'); return }
                 setDialog(null)
                 setView('data')
-                if (match.row >= rows.length) {
-                  const page = await loadRows(match.row, 500)
-                  setRows(page.rows)
-                  setTotal(page.total)
-                  setSelected({ row: 0, column: match.column })
+                const localMatch = match.row - rowOffset
+                if (localMatch < 0 || localMatch >= rows.length) {
+                  const from = Math.max(0, match.row - 200)
+                  const page = await loadRows(from, 500)
+                  replacePage(page, from, { keepSelection: true })
+                  selectProgrammatic({ row: Math.max(0, Math.min(page.rows.length - 1, match.row - from)), column: match.column })
                 } else {
-                  setSelected({ row: match.row, column: match.column })
+                  selectProgrammatic({ row: localMatch, column: match.column })
                 }
                 notify(tr('找到 {0}{1} 处，第一处在第 {2} 行的 {3}', value.result.total, value.result.truncated ? '+' : '', match.row + 1, match.variable))
               } catch (error) {
@@ -11473,8 +11606,8 @@ function normalizeChoices(list) {
                 return
               }
               if (mode === 'itemCsv') {
-                const pending = ITEM_CSV_PENDING
-                ITEM_CSV_PENDING = null
+                const pending = itemCsvRef.current
+                itemCsvRef.current = null
                 if (!pending) { notify('没有可导出的表格：重新点一次「导出 CSV…」'); return }
                 setBusy(true)
                 try {
@@ -11540,7 +11673,7 @@ function normalizeChoices(list) {
               }
             },
           })
-          : null)
+          : null))
     }
 
     // Every template is a complete, runnable program with placeholder variable
@@ -11915,6 +12048,7 @@ function normalizeChoices(list) {
      * this workbench's settings" at all.
      */
     function SettingsForm({ onDone, saveRef }) {
+      const api = useApi()
       const [data, setData] = useState(null)
       const [form, setForm] = useState(null)
       const [status, setStatus] = useState('')

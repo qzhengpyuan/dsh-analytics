@@ -211,7 +211,7 @@ assert.equal(tabIcon.props.stroke, 'currentColor')
 assert.match(bundleSource, /覆盖：仍然写入我这次修改（会盖掉对方刚写的内容）/, 'the dialog offers to write anyway, and says what that costs')
 assert.match(bundleSource, /重载：丢弃我的修改/, 'the dialog offers to drop the edit')
 assert.match(bundleSource, /关闭（放弃这次修改）/, 'closing is the do-nothing exit, and the footer says so')
-assert.match(bundleSource, /error\.retry = \(\) => api\(path/, 'the force retry re-sends the same request')
+assert.match(bundleSource, /error\.retry = \(\) => apiRequest\(scope, path/, 'the force retry re-sends the same request')
 
 const hooks = globalThis.__AP_TEST_HOOKS__
 
@@ -1532,12 +1532,17 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
     gridWrap.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 20))
   })
-  let cleared = false
+  const editMenuForClear = [...container.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '编辑')
   await act(async () => {
-    cleared = globalThis.__AP_TEST_HOOKS__.gridCommand('clear')
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    editMenuForClear.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
   })
-  assert.equal(cleared, true, 'the published command table sees the live selection')
+  const clearEntry = [...container.querySelectorAll('.ap-menu-pop button')].find((node) => node.textContent.trim() === '清除')
+  assert.ok(clearEntry, 'the edit menu offers 清除')
+  await act(async () => {
+    clearEntry.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  })
   const pasteBody = globalThis.__lastPasteBody
   assert.ok(pasteBody && Array.isArray(pasteBody.cells) && pasteBody.cells.length > 0, 'clearing goes through api/paste')
   assert.ok(pasteBody.cells.every((cell) => cell.value === null), 'every cleared cell is sent as null')
@@ -1547,6 +1552,11 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   assert.ok(firstCell, 'the first cell is on screen')
   assert.equal(firstCell.textContent.trim(), '', 'the cleared cell goes blank without a reload')
 
+  await act(async () => {
+    const viewMenu = [...container.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '视图')
+    viewMenu.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  })
   const gridEntryOff = [...container.querySelectorAll('.ap-menu-pop button')].find((button) => button.textContent.trim() === '网格线')
   assert.ok(gridEntryOff, 'reopening shows it off')
   await act(async () => {
@@ -6079,8 +6089,8 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   assert.equal(intervalSets, 1, 'the poll timer is set once')
   assert.equal(intervalClears, 0, 're-renders do not reset the poll timer')
 
-  // The shared first-page reload clears the grid selection only where the
-  // caller asked for it: deleting a case clears it, inserting one keeps it.
+  // Every first-page reload is a new row generation: the local selection row
+  // index cannot carry across pages, so both delete and insert clear it.
   const dataViewTab = [...uiHost.querySelectorAll('.ap-view-tab')].find((node) => node.textContent === '数据视图')
   await act(async () => {
     dataViewTab.click()
@@ -6104,7 +6114,7 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   pop = await openMenu('数据')
   await clickExact(pop, '插入个案')
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)) })
-  const selectionKeptOnInsert = uiHost.querySelector('.ap-grid td.ap-sel') !== null
+  const selectionClearedOnInsert = uiHost.querySelector('.ap-grid td.ap-sel') === null
 
   await act(async () => { uiRoot.unmount() })
   uiHost.remove()
@@ -6112,7 +6122,7 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   window.clearInterval = realClearInterval
   window.localStorage.removeItem('ap.colWidths')
   assert.equal(selectionClearedOnDelete, true, 'deleting a case reloads the first page and clears the selection')
-  assert.equal(selectionKeptOnInsert, true, 'inserting a case reloads the first page and keeps the selection')
+  assert.equal(selectionClearedOnInsert, true, 'inserting a case reloads the first page and clears the selection')
   console.log('ok  UI fixes: browser props, column widths, mr panel, filter dialog, search, modal a11y, busy, update, close, notify')
 }
 
@@ -6176,6 +6186,1044 @@ console.log('ok  client bundle: tab + viewer registration, menu bar, empty strip
   await act(async () => { root.unmount() })
   host.remove()
   console.log('ok  the initial loading state is distinct from an empty dataset and from a failed read')
+}
+
+// F-01: a keepMounted panel hidden by an ancestor must not leave a live modal
+// behind: no document keydown trap, no aria-modal for the host's drag guard,
+// and the dialog works again once the panel is shown.
+{
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const modalState = {
+    id: 'session-modal-hide', version: '1.2.3',
+    engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: null, items: [], locale: 'zh', splitBy: [], mrSets: [],
+    history: { undo: 0, redo: 0 }, signal: { id: 'session-modal-hide', items: 0 },
+  }
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  window.fetch = async (url) => {
+    const target = String(url)
+    if (target.includes('api/rows')) return answer({ ok: true, page: { rows: [], total: 0, offset: 0 } })
+    if (target.includes('api/heartbeat')) return answer({ ok: true, signal: modalState.signal })
+    return answer({ ok: true, state: modalState })
+  }
+  globalThis.fetch = window.fetch
+  const outer = window.document.createElement('div')
+  const modalHost = window.document.createElement('div')
+  outer.appendChild(modalHost)
+  window.document.body.appendChild(outer)
+  const modalRoot = createRoot(modalHost)
+  const modalCtx = makeContext()
+  await act(async () => {
+    modalRoot.render(React.createElement(registered.tabs[0].component, {
+      ...props, ctx: modalCtx, scope: { sessionId: 'session-modal-hide', cwd: '/tmp' }, tab: null,
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 80))
+  })
+  const clickLabel = async (root, label) => {
+    const target = [...root.querySelectorAll('button')].find((node) => node.textContent.trim().includes(label))
+    assert.ok(target, 'button exists: ' + label)
+    await act(async () => {
+      target.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    })
+  }
+  const helpMenu = [...modalHost.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '帮助')
+  await act(async () => {
+    helpMenu.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+  await clickLabel(modalHost.querySelector('.ap-menu-pop'), '关于 PSPP 分析')
+  assert.equal(modalHost.querySelectorAll('.ap-modal[aria-modal="true"]').length, 1, 'the visible dialog is modal')
+  await act(async () => {
+    outer.hidden = true
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  assert.equal(window.document.querySelectorAll('[aria-modal="true"]').length, 0, 'a hidden panel exposes no aria-modal node')
+  const tabEvent = new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+  window.document.dispatchEvent(tabEvent)
+  assert.equal(tabEvent.defaultPrevented, false, 'Tab is not trapped while the dialog is hidden')
+  const hiddenEscape = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  window.document.dispatchEvent(hiddenEscape)
+  assert.equal(hiddenEscape.defaultPrevented, false, 'Escape is not swallowed while the dialog is hidden')
+  assert.equal(modalHost.querySelectorAll('.ap-modal').length, 1, 'the hidden dialog is not closed behind the panel')
+  await act(async () => {
+    outer.removeAttribute('hidden')
+    outer.setAttribute('inert', '')
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  assert.equal(window.document.querySelectorAll('[aria-modal="true"]').length, 0, 'inert ancestor hides aria-modal too')
+  await act(async () => {
+    outer.removeAttribute('inert')
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  })
+  assert.equal(modalHost.querySelectorAll('.ap-modal[aria-modal="true"]').length, 1, 'showing the panel restores the modal')
+  assert.ok(modalHost.querySelector('.ap-modal').contains(window.document.activeElement), 'focus returns to the dialog')
+  const shownEscape = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  await act(async () => {
+    window.document.dispatchEvent(shownEscape)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+  })
+  assert.equal(shownEscape.defaultPrevented, true, 'Escape is handled again after the panel is shown')
+  assert.equal(modalHost.querySelectorAll('.ap-modal').length, 0, 'the restored dialog closes normally')
+  await act(async () => { modalRoot.unmount() })
+  outer.remove()
+  window.fetch = savedWindowFetch
+  globalThis.fetch = savedGlobalFetch
+  console.log('ok  hidden keepMounted dialogs do not trap keys or expose aria-modal, and work again when shown')
+}
+
+// #2: two panels on one page must keep writer, revision, cwd, grid commands,
+// commands search and pending CSV exports per instance.
+{
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const panelA = 'session-iso-a'
+  const panelB = 'session-iso-b'
+  const panelState = (id, prefix, revision) => ({
+    id, version: '1.2.3',
+    engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/' + id + '.sav', name: id + '.sav', caseCount: 2, dirty: false,
+      variables: [
+        { name: 'score', label: '得分', type: 'numeric', measure: 'scale' },
+        { name: 'note', label: '', type: 'string' },
+      ],
+    },
+    items: [{
+      kind: 'table', id: 'item-' + id, runId: 1, title: '表 ' + prefix,
+      table: { caption: '表 ' + prefix, matrix: [['', '值'], [prefix + '-marker', '1']] },
+      notes: [],
+    }],
+    locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0 },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id, items: 1 }, revision, lastWriter: null,
+  })
+  const states = {
+    [panelA]: panelState(panelA, 'A', 10),
+    [panelB]: panelState(panelB, 'B', 20),
+  }
+  const rowsByPanel = {
+    [panelA]: [[1, 'a1'], [2, 'a2']],
+    [panelB]: [[10, 'b1'], [11, 'b2']],
+  }
+  const cellLog = []
+  const pasteLog = []
+  const newLog = []
+  const csvLog = []
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  window.fetch = async (url, options) => {
+    const target = String(url)
+    const body = options && options.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(target, 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    const sid = body && body.sessionId ? body.sessionId : parsed.searchParams.get('sessionId')
+    const state = states[sid]
+    if (action === 'rows') {
+      const offset = Number(body && body.offset) || 0
+      const limit = Number(body && body.limit) || 500
+      const rows = rowsByPanel[sid] || []
+      return answer({ ok: true, page: { rows: rows.slice(offset, offset + limit), total: rows.length, offset } })
+    }
+    if (action === 'state') return answer({ ok: true, state })
+    if (action === 'heartbeat') return answer({ ok: true, signal: state && state.signal })
+    if (action === 'update') return answer({ ok: true, latest: '1.2.3', newer: false, url: '' })
+    if (action === 'dir') {
+      return answer({ ok: true, path: parsed.searchParams.get('path') || '/tmp', entries: [], pick: null })
+    }
+    if (action === 'writeText') {
+      csvLog.push(body)
+      return answer({ ok: true, result: { path: body.path, bytes: String(body.text).length } })
+    }
+    if (action === 'cell' || action === 'paste' || action === 'case' || action === 'new') {
+      if (!state) return answer({ ok: false, error: 'no state for ' + sid, state: null })
+      if (action !== 'new' && body && body.baseRevision !== undefined && body.baseRevision !== state.revision) {
+        return answer({ ok: false, error: '版本冲突', conflict: { remoteRevision: state.revision }, state })
+      }
+      if (action === 'cell') {
+        cellLog.push(body)
+        const column = state.dataset.variables.findIndex((entry) => entry.name === body.variable)
+        if (rowsByPanel[sid][body.row] && column >= 0) rowsByPanel[sid][body.row][column] = body.value
+        state.revision += 1
+        state.lastWriter = body.writer
+        return answer({ ok: true, state, result: { value: body.value } })
+      }
+      if (action === 'paste') {
+        pasteLog.push(body)
+        state.revision += 1
+        state.lastWriter = body.writer
+        return answer({ ok: true, state, result: { addedCases: 0, addedVariables: 0 } })
+      }
+      if (action === 'new') {
+        newLog.push(body)
+        state.revision += 1
+        state.lastWriter = body.writer
+        return answer({ ok: true, state })
+      }
+      state.revision += 1
+      return answer({ ok: true, state })
+    }
+    if (action === 'active') return answer({ ok: true, state })
+    if (state) return answer({ ok: true, state })
+    return answer({ ok: true })
+  }
+  globalThis.fetch = window.fetch
+  const isoWait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const isoClick = async (node) => {
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await isoWait(40)
+    })
+  }
+  const openPanelMenu = async (rootHost, label) => {
+    const button = [...rootHost.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === label)
+    assert.ok(button, 'menu exists: ' + label)
+    await isoClick(button)
+    return rootHost.querySelector('.ap-menu-pop')
+  }
+  const runPanelMenu = async (rootHost, menuLabel, itemText) => {
+    const pop = await openPanelMenu(rootHost, menuLabel)
+    const item = [...pop.querySelectorAll('button')].find((node) => node.textContent.trim() === itemText)
+    assert.ok(item, 'menu item exists: ' + menuLabel + ' / ' + itemText)
+    await isoClick(item)
+  }
+  const editPanelCell = async (rootHost, row, column, value) => {
+    const cell = rootHost.querySelector('.ap-grid td[data-row="' + row + '"][data-column="' + column + '"]')
+    assert.ok(cell, 'grid cell exists')
+    await act(async () => {
+      cell.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+      await isoWait(30)
+    })
+    const input = rootHost.querySelector('.ap-grid .ap-cell-input')
+    assert.ok(input, 'cell editor opens')
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value)
+    await act(async () => {
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await isoWait(100)
+    })
+  }
+
+  const ctxIsoA = makeContext()
+  ctxIsoA.sessions = { list: { getSnapshot: () => ({ byId: { [panelA]: { cwd: '/cwd-a' } } }) } }
+  const ctxIsoB = makeContext()
+  ctxIsoB.sessions = { list: { getSnapshot: () => ({ byId: { [panelB]: { cwd: '/cwd-b' } } }) } }
+  const isoHostA = window.document.createElement('div')
+  const isoHostB = window.document.createElement('div')
+  window.document.body.appendChild(isoHostA)
+  window.document.body.appendChild(isoHostB)
+  const isoRootA = createRoot(isoHostA)
+  const isoRootB = createRoot(isoHostB)
+  await act(async () => {
+    isoRootA.render(React.createElement(registered.tabs[0].component, {
+      ...props, ctx: ctxIsoA, scope: { sessionId: panelA, cwd: '/cwd-a' }, tab: null,
+    }))
+    await isoWait(100)
+  })
+  await act(async () => {
+    isoRootB.render(React.createElement(registered.tabs[0].component, {
+      ...props, ctx: ctxIsoB, scope: { sessionId: panelB, cwd: '/cwd-b' }, tab: null,
+    }))
+    await isoWait(100)
+  })
+
+  await editPanelCell(isoHostA, 0, 0, '99')
+  assert.equal(isoHostA.querySelector('.ap-modal'), null, 'A writes with its own revision instead of raising a conflict')
+  const firstCellA = cellLog.find((entry) => entry.sessionId === panelA && entry.value === '99')
+  assert.ok(firstCellA, 'A sent api/cell')
+  assert.equal(firstCellA.baseRevision, 10, 'A carries its own revision')
+  assert.equal(firstCellA.cwd, '/cwd-a', 'A carries its own session cwd')
+  await editPanelCell(isoHostB, 0, 0, '88')
+  assert.equal(isoHostB.querySelector('.ap-modal'), null, 'B writes with its own revision too')
+  const firstCellB = cellLog.find((entry) => entry.sessionId === panelB && entry.value === '88')
+  assert.ok(firstCellB, 'B sent api/cell')
+  assert.equal(firstCellB.baseRevision, 20, 'B carries its own revision')
+  assert.equal(firstCellB.cwd, '/cwd-b', 'B carries its own session cwd')
+  assert.notEqual(firstCellA.writer, firstCellB.writer, 'each panel has its own writer name')
+
+  const cellAForClear = isoHostA.querySelector('.ap-grid td[data-row="0"][data-column="0"]')
+  await isoClick(cellAForClear)
+  await runPanelMenu(isoHostA, '编辑', '清除')
+  await act(async () => { await isoWait(80) })
+  const clearA = pasteLog.filter((entry) => entry.sessionId === panelA).at(-1)
+  assert.ok(clearA, 'A edit menu clears A selection')
+  assert.ok(Array.isArray(clearA.cells) && clearA.cells.some((cell) => cell.row === 0 && cell.variable === 'score' && cell.value === null), 'A clear targets A cell')
+  assert.equal(pasteLog.some((entry) => entry.sessionId === panelB), false, 'B grid is untouched by A edit menu')
+  assert.equal(isoHostB.querySelector('.ap-grid td[data-row="0"][data-column="0"]').textContent.trim(), '88', 'B grid keeps its own value')
+
+  const helpPopA = await openPanelMenu(isoHostA, '帮助')
+  const finderEntryA = [...helpPopA.querySelectorAll('button')].find((node) => node.textContent.includes('查找过程'))
+  assert.ok(finderEntryA, 'A help menu opens the procedure finder')
+  await isoClick(finderEntryA)
+  const finderInputA = isoHostA.querySelector('.ap-finder-input')
+  assert.ok(finderInputA, 'A finder opens')
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(finderInputA, '新建数据')
+  await act(async () => {
+    finderInputA.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await isoWait(40)
+  })
+  const finderRowA = isoHostA.querySelector('.ap-finder-row')
+  assert.ok(finderRowA, 'A finder has a matching command')
+  await isoClick(finderRowA)
+  await act(async () => { await isoWait(80) })
+  assert.ok(newLog.some((entry) => entry.sessionId === panelA), 'A command finder runs A action')
+  assert.equal(newLog.some((entry) => entry.sessionId === panelB), false, 'A command finder never runs B action')
+
+  const outputTabA = [...isoHostA.querySelectorAll('.ap-view-tab')].find((node) => node.textContent.trim() === '输出')
+  const outputTabB = [...isoHostB.querySelectorAll('.ap-view-tab')].find((node) => node.textContent.trim() === '输出')
+  await isoClick(outputTabA)
+  await isoClick(outputTabB)
+  const exportCsvA = [...isoHostA.querySelectorAll('.ap-item button')].find((node) => node.textContent.trim() === '导出 CSV…')
+  const exportCsvB = [...isoHostB.querySelectorAll('.ap-item button')].find((node) => node.textContent.trim() === '导出 CSV…')
+  assert.ok(exportCsvA && exportCsvB, 'both panels show the table CSV export')
+  await isoClick(exportCsvA)
+  await isoClick(exportCsvB)
+  const modalA = isoHostA.querySelector('.ap-modal')
+  assert.ok(modalA, 'A CSV export dialog opens')
+  const pathInputA = modalA.querySelector('input[type="text"]')
+  assert.ok(pathInputA, 'A CSV export dialog has a path field')
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(pathInputA, '/tmp/a-out.csv')
+  await act(async () => {
+    pathInputA.dispatchEvent(new window.Event('input', { bubbles: true }))
+    await isoWait(20)
+  })
+  const pickA = [...modalA.querySelectorAll('button')].find((node) => node.textContent.trim() === '选择路径')
+  await isoClick(pickA)
+  await act(async () => { await isoWait(100) })
+  const writtenA = csvLog.find((entry) => entry.path === '/tmp/a-out.csv')
+  assert.ok(writtenA, 'A exports its pending CSV')
+  assert.equal(writtenA.sessionId, panelA, 'A CSV export stays on A')
+  assert.match(writtenA.text, /A-marker/, 'A writes A table')
+  assert.doesNotMatch(writtenA.text, /B-marker/, 'A never writes B pending table')
+
+  await act(async () => { isoRootA.unmount() })
+  await act(async () => { isoRootB.unmount() })
+  isoHostA.remove()
+  isoHostB.remove()
+  window.fetch = savedWindowFetch
+  globalThis.fetch = savedGlobalFetch
+  console.log('ok  two panels keep distinct revision, cwd, grid commands, command finder and CSV pending state')
+}
+
+// #1: after jumping past case 500, the virtual window, selection and page
+// resets all keep the global case in sync; jump/find directly reveal the target.
+{
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const savedClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard')
+  const panelId = 'session-offset'
+  const tab = String.fromCharCode(9)
+  const newline = String.fromCharCode(10)
+  const allRows = Array.from({ length: 2000 }, (unused, index) => [index + 1, 'n' + (index + 1)])
+  const offsetState = {
+    id: panelId, version: '1.2.3',
+    engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+    dataset: {
+      sourcePath: '/tmp/offset.sav', name: 'offset.sav', caseCount: 2000, dirty: false,
+      variables: [
+        { name: 'score', label: '得分', type: 'numeric', measure: 'scale' },
+        { name: 'note', label: '', type: 'string' },
+      ],
+    },
+    items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+    mrSets: [], importNotes: [], history: { undo: 0, redo: 0 },
+    settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+    signal: { id: panelId, items: 0 }, revision: 1, lastWriter: null,
+  }
+  const stateSnap = () => ({ ...offsetState, dataset: { ...offsetState.dataset, variables: [...offsetState.dataset.variables] } })
+  const rowsLog = []
+  const cellLog = []
+  const pasteLog = []
+  const caseLog = []
+  const variableLog = []
+  const findLog = []
+  const copyLog = []
+  let findMatch = { row: 1800, column: 1, variable: 'note' }
+  let clipboardRead = '11' + tab + '22'
+  const answer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  window.fetch = async (url, options) => {
+    const target = String(url)
+    const body = options && options.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(target, 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    if (action === 'rows') {
+      rowsLog.push(body)
+      const offset = Number(body.offset) || 0
+      const limit = Number(body.limit) || 500
+      return answer({ ok: true, page: { rows: allRows.slice(offset, offset + limit).map((row) => [...row]), total: allRows.length, offset } })
+    }
+    if (action === 'state') return answer({ ok: true, state: stateSnap() })
+    if (action === 'heartbeat') return answer({ ok: true, signal: offsetState.signal })
+    if (action === 'active') return answer({ ok: true, state: stateSnap() })
+    if (action === 'cell') {
+      cellLog.push(body)
+      const column = offsetState.dataset.variables.findIndex((entry) => entry.name === body.variable)
+      if (allRows[body.row] && column >= 0) allRows[body.row][column] = body.value
+      offsetState.revision += 1
+      offsetState.lastWriter = body.writer
+      return answer({ ok: true, state: stateSnap(), result: { value: body.value } })
+    }
+    if (action === 'paste') {
+      pasteLog.push(body)
+      const oldLength = allRows.length
+      let maxRow = -1
+      for (const cell of body.cells || []) if (Number.isInteger(cell.row) && cell.row > maxRow) maxRow = cell.row
+      if (body.extend === true && maxRow >= allRows.length) {
+        while (allRows.length <= maxRow) allRows.push([0, ''])
+      }
+      for (const cell of body.cells || []) {
+        const column = offsetState.dataset.variables.findIndex((entry) => entry.name === cell.variable)
+        if (allRows[cell.row] && column >= 0) allRows[cell.row][column] = cell.value
+      }
+      const addedCases = body.extend === true ? allRows.length - oldLength : 0
+      if (addedCases > 0) offsetState.dataset.caseCount = allRows.length
+      offsetState.revision += 1
+      offsetState.lastWriter = body.writer
+      return answer({ ok: true, state: stateSnap(), result: { addedCases, addedVariables: 0 } })
+    }
+    if (action === 'case') {
+      caseLog.push(body)
+      if (body.action === 'delete') {
+        if (body.row >= 0 && body.row < allRows.length) allRows.splice(body.row, 1)
+      } else if (body.action === 'insert') {
+        const at = Math.max(0, Math.min(allRows.length, Number(body.row) || 0))
+        allRows.splice(at, 0, [0, ''])
+      } else if (body.action === 'append') {
+        allRows.push([0, ''])
+      }
+      offsetState.dataset.caseCount = allRows.length
+      offsetState.revision += 1
+      offsetState.lastWriter = body.writer
+      return answer({ ok: true, state: stateSnap() })
+    }
+    if (action === 'variable') {
+      variableLog.push(body)
+      if (body.action === 'add') {
+        offsetState.dataset.variables = [...offsetState.dataset.variables, {
+          name: body.spec.name, label: '', type: body.spec.type, width: body.spec.width, decimals: body.spec.decimals,
+        }]
+      }
+      offsetState.revision += 1
+      offsetState.lastWriter = body.writer
+      return answer({ ok: true, state: stateSnap() })
+    }
+    if (action === 'find') {
+      findLog.push(body)
+      return answer({ ok: true, result: { matches: [{ ...findMatch }], total: 1, truncated: false } })
+    }
+    return answer({ ok: true, state: stateSnap() })
+  }
+  globalThis.fetch = window.fetch
+  const clipboard = {
+    readText: async () => clipboardRead,
+    read: null,
+    writeText: async (text) => { copyLog.push(String(text)) },
+  }
+  Object.defineProperty(window.navigator, 'clipboard', { value: clipboard, configurable: true })
+
+  const offWait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const setInputValue = (input, value) => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value)
+  }
+  const offHost = window.document.createElement('div')
+  window.document.body.appendChild(offHost)
+  const offRoot = createRoot(offHost)
+  const offCtx = makeContext()
+  await act(async () => {
+    offRoot.render(React.createElement(registered.tabs[0].component, {
+      ...props, ctx: offCtx, scope: { sessionId: panelId, cwd: '/tmp' }, tab: null,
+    }))
+    await offWait(120)
+  })
+  const offClick = async (node, wait = 60) => {
+    assert.ok(node, 'click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await offWait(wait)
+    })
+  }
+  const openEditMenu = async () => {
+    const button = [...offHost.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '编辑')
+    await offClick(button, 30)
+    return offHost.querySelector('.ap-menu-pop')
+  }
+  const runEditItem = async (text) => {
+    const pop = await openEditMenu()
+    const item = [...pop.querySelectorAll('button')].find((node) => node.textContent.trim() === text)
+    assert.ok(item, 'edit menu item exists: ' + text)
+    await offClick(item)
+  }
+  const gotoCase = async (number) => {
+    await runEditItem('转到个案…')
+    const modal = offHost.querySelector('.ap-modal')
+    assert.ok(modal, 'goto dialog opens')
+    const input = modal.querySelector('input')
+    setInputValue(input, String(number))
+    await act(async () => {
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await offWait(20)
+    })
+    const go = [...modal.querySelectorAll('button')].find((node) => node.textContent.trim() === '跳转')
+    await offClick(go, 140)
+  }
+  const gotoPrefill = async () => {
+    await runEditItem('转到个案…')
+    const modal = offHost.querySelector('.ap-modal')
+    assert.ok(modal, 'goto dialog opens for prefill check')
+    const value = modal.querySelector('input').value
+    const cancel = [...modal.querySelectorAll('button')].find((node) => node.textContent.trim() === '取消')
+    await offClick(cancel, 30)
+    return value
+  }
+  const cellAt = (localRow, column) => offHost.querySelector('.ap-grid td[data-row="' + localRow + '"][data-column="' + column + '"]')
+  const clickCell = async (localRow, column) => {
+    const cell = cellAt(localRow, column)
+    assert.ok(cell, 'clickable cell exists')
+    await offClick(cell, 30)
+    return cell
+  }
+  const editCellAt = async (localRow, column, value) => {
+    const cell = cellAt(localRow, column)
+    assert.ok(cell, 'editable cell is rendered')
+    await act(async () => {
+      cell.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+      await offWait(30)
+    })
+    const input = offHost.querySelector('.ap-grid .ap-cell-input')
+    assert.ok(input, 'cell editor opens')
+    setInputValue(input, value)
+    await act(async () => {
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      await offWait(120)
+    })
+  }
+  const findFor = async (query) => {
+    await runEditItem('查找…（Ctrl+F）')
+    const modal = offHost.querySelector('.ap-modal')
+    assert.ok(modal, 'find dialog opens')
+    const input = modal.querySelector('input')
+    setInputValue(input, query)
+    await act(async () => {
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await offWait(20)
+    })
+    const button = [...modal.querySelectorAll('button')].find((node) => node.textContent.trim() === '查找下一个')
+    await offClick(button, 160)
+  }
+  const pressGridKey = async (key) => {
+    const wrap = offHost.querySelector('.ap-grid-wrap')
+    await act(async () => {
+      wrap.dispatchEvent(new window.KeyboardEvent('keydown', { key, ctrlKey: true, bubbles: true, cancelable: true }))
+      await offWait(140)
+    })
+  }
+  const rowNumberAt = (localRow, column) => {
+    const cell = cellAt(localRow, column)
+    return cell ? cell.closest('tr').querySelector('.ap-rownum').textContent.trim() : null
+  }
+  const selectedCount = () => offHost.querySelectorAll('.ap-grid td.ap-sel').length
+
+  assert.equal(rowNumberAt(0, 0), '1', 'first page starts at case 1')
+  assert.equal(cellAt(0, 0).textContent.trim(), '1', 'first row keeps its value')
+  assert.equal(rowsLog[0].offset, 0, 'the first page loads from offset 0')
+  assert.equal(selectedCount(), 0, 'nothing is selected before a jump')
+
+  // HC-02: an old local selection must not leak into the page a jump loads.
+  await clickCell(0, 0)
+  assert.equal(selectedCount(), 1, 'clicking the first cell selects it')
+  await gotoCase(1000)
+  assert.equal(rowsLog.at(-1).offset, 799, 'goto loads the page around case 1000')
+  assert.equal(rowsLog.at(-1).limit, 500, 'goto asks for one page')
+  const gotoCell = cellAt(200, 0)
+  assert.ok(gotoCell, 'HC-01: goto reveals the target row in the virtual window without manual scrolling')
+  assert.equal(rowNumberAt(200, 0), '1000', 'the revealed row is numbered 1000')
+  assert.ok(gotoCell.classList.contains('ap-sel'), 'HC-01: the revealed target cell is the selected cell')
+  assert.equal(selectedCount(), 1, 'HC-01: exactly the target cell is selected')
+  assert.ok(offHost.querySelector('.ap-grid-wrap').scrollTop > 799 * 22, 'HC-01: goto scrolls the sheet to the target row')
+  assert.equal(offHost.querySelector('.ap-grid-wrap').scrollTop, (799 + 200) * 22 - Math.floor((480 - 22) / 2), 'HC-01: scrollTop centers the target row')
+
+  // HC-02: edit-menu commands act on the target without clicking the grid.
+  await runEditItem('复制（Ctrl+C）')
+  await act(async () => { await offWait(80) })
+  assert.equal(copyLog.at(-1), '1000', 'edit-menu copy copies the jumped-to cell')
+  await runEditItem('剪切（Ctrl+X）')
+  await act(async () => { await offWait(140) })
+  assert.equal(copyLog.at(-1), '1000', 'edit-menu cut copies the jumped-to cell first')
+  let editPaste = pasteLog.at(-1)
+  assert.ok(editPaste && editPaste.cells.length === 1 && editPaste.cells[0].row === 999 && editPaste.cells[0].variable === 'score' && editPaste.cells[0].value === null, 'edit-menu cut clears global row 1000')
+  await runEditItem('粘贴（Ctrl+V）')
+  await act(async () => { await offWait(140) })
+  editPaste = pasteLog.at(-1)
+  assert.ok(editPaste && editPaste.cells.length === 2, 'edit-menu paste sends the clipboard block')
+  assert.equal(editPaste.cells[0].row, 999, 'edit-menu paste starts at global row 1000')
+  assert.equal(editPaste.cells[0].variable, 'score', 'edit-menu paste starts at the target variable')
+  assert.equal(editPaste.cells[0].value, '11', 'edit-menu paste keeps the first value')
+  assert.equal(editPaste.cells[1].row, 999, 'edit-menu paste second cell stays on global row 1000')
+  assert.equal(editPaste.cells[1].variable, 'note', 'edit-menu paste moves right')
+  assert.equal(editPaste.cells[1].value, '22', 'edit-menu paste keeps the second value')
+  await runEditItem('清除')
+  await act(async () => { await offWait(100) })
+  editPaste = pasteLog.at(-1)
+  assert.ok(editPaste && editPaste.cells.length === 1 && editPaste.cells[0].row === 999 && editPaste.cells[0].variable === 'score' && editPaste.cells[0].value === null, 'edit-menu clear clears the jumped-to global row')
+  assert.equal(selectedCount(), 1, 'edit-menu commands keep the target selection')
+
+  // HC-01: the revealed target row is directly editable.
+  await gotoCase(1000)
+  await editCellAt(200, 0, '777')
+  const editWrite = cellLog.find((entry) => entry.value === '777')
+  assert.ok(editWrite, 'HC-01: editing the jumped-to row sent the new value')
+  assert.equal(editWrite.row, 999, 'HC-01: edit targets global row 1000')
+  assert.equal(editWrite.variable, 'score', 'HC-01: edit keeps the target variable')
+  assert.equal(cellAt(200, 0).textContent.trim(), '777', 'HC-01: edited cell is patched in place')
+
+  // New variable filled on the jumped-to row.
+  const targetRow = cellAt(200, 0).closest('tr')
+  const spareCell = targetRow.querySelector('td.ap-spare')
+  assert.ok(spareCell, 'the target row has a spare cell')
+  await act(async () => {
+    spareCell.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+    await offWait(30)
+  })
+  const spareInput = cellAt(200, 0).closest('tr').querySelector('td.ap-spare input') || offHost.querySelector('.ap-grid .ap-cell-input')
+  assert.ok(spareInput, 'new-variable editor opens on the target row')
+  setInputValue(spareInput, '5')
+  await act(async () => {
+    spareInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await offWait(200)
+  })
+  const added = variableLog.find((entry) => entry.action === 'add')
+  assert.ok(added, 'new variable was added')
+  assert.equal(added.spec.name, 'V3', 'new variable gets the next name')
+  const fillWrite = cellLog.find((entry) => entry.value === '5' && entry.variable === 'V3')
+  assert.ok(fillWrite, 'new variable value was sent')
+  assert.equal(fillWrite.row, 999, 'new variable fill targets global row 1000')
+  assert.equal(cellAt(200, 2).textContent.trim(), '5', 'new column value lands on the target row')
+
+  // Scroll-triggered loadMore continues after the page currently loaded.
+  const wrapForMore = offHost.querySelector('.ap-grid-wrap')
+  wrapForMore.scrollTop = (799 + 500 - 8) * 22
+  await act(async () => {
+    wrapForMore.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+    await offWait(160)
+  })
+  assert.equal(rowsLog.at(-1).offset, 1299, 'loadMore continues after the page currently shown')
+  assert.equal(rowsLog.at(-1).limit, 500, 'loadMore still asks for a page')
+
+  // HC-01/HC-02: find reveals the match and keyboard commands act on it.
+  await findFor('needle')
+  assert.equal(findLog.at(-1).query, 'needle', 'find reached the host')
+  assert.equal(rowsLog.at(-1).offset, 1600, 'find loads the page around global match row 1800')
+  const findCell = cellAt(200, 1)
+  assert.ok(findCell, 'HC-01: find reveals the matched row without manual scrolling')
+  assert.equal(rowNumberAt(200, 1), '1801', 'HC-01: the found row is numbered 1801')
+  assert.ok(findCell.classList.contains('ap-sel'), 'HC-01/HC-02: the found cell is the selected cell')
+  assert.equal(selectedCount(), 1, 'find selects exactly one cell')
+  assert.ok(offHost.querySelector('.ap-grid-wrap').scrollTop > 1600 * 22, 'HC-01: find scrolls the sheet to the match')
+  await pressGridKey('c')
+  assert.equal(copyLog.at(-1), 'n1801', 'Ctrl+C copies the found cell without clicking the grid')
+  clipboardRead = '11'
+  await pressGridKey('v')
+  let findPaste = pasteLog.at(-1)
+  assert.ok(findPaste && findPaste.cells.length === 1 && findPaste.cells[0].row === 1800 && findPaste.cells[0].variable === 'note' && findPaste.cells[0].value === '11', 'Ctrl+V pastes into the found global row')
+  await pressGridKey('x')
+  assert.equal(copyLog.at(-1), '11', 'Ctrl+X copies the found cell value')
+  findPaste = pasteLog.at(-1)
+  assert.ok(findPaste && findPaste.cells.length === 1 && findPaste.cells[0].row === 1800 && findPaste.cells[0].variable === 'note' && findPaste.cells[0].value === null, 'Ctrl+X clears the found global row')
+  await runEditItem('清除')
+  await act(async () => { await offWait(100) })
+  findPaste = pasteLog.at(-1)
+  assert.ok(findPaste && findPaste.cells.every((cell) => cell.row === 1800), 'edit-menu clear after find targets the found global row')
+
+  // Find within the loaded window keeps the page and still reveals the row.
+  const rowsBeforeFind = rowsLog.length
+  findMatch = { row: 1810, column: 0, variable: 'score' }
+  await findFor('needle')
+  assert.equal(rowsLog.length, rowsBeforeFind, 'find inside the current window does not reload rows')
+  const inlineFind = cellAt(210, 0)
+  assert.ok(inlineFind, 'HC-01: find inside the current window reveals the local row')
+  assert.equal(rowNumberAt(210, 0), '1811', 'the in-window found row is numbered 1811')
+  assert.ok(inlineFind.classList.contains('ap-sel'), 'the in-window found cell is selected')
+
+  // HC-03: deleting at a non-zero offset clears selection and resets the page.
+  findMatch = { row: 1800, column: 1, variable: 'note' }
+  await gotoCase(1000)
+  const deleteCell = cellAt(200, 0)
+  assert.ok(deleteCell && deleteCell.classList.contains('ap-sel'), 'goto selects the delete target')
+  await act(async () => {
+    deleteCell.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    await offWait(40)
+  })
+  let menu = offHost.querySelector('.ap-var-menu')
+  assert.ok(menu, 'cell menu opens')
+  assert.match(menu.querySelector('.ap-menu-label').textContent, /第 1000 行/, 'cell menu names the global row')
+  const deleteItem = [...menu.querySelectorAll('button')].find((node) => node.textContent.trim() === '删除第 1000 个个案')
+  await offClick(deleteItem, 160)
+  assert.equal(caseLog.at(-1).action, 'delete', 'delete reached the host')
+  assert.equal(caseLog.at(-1).row, 999, 'delete targets global row 1000')
+  assert.equal(rowsLog.at(-1).offset, 0, 'reload after delete returns to offset 0')
+  assert.equal(selectedCount(), 0, 'HC-03: delete clears the selection')
+  assert.equal(offHost.querySelector('.ap-grid tbody td.ap-rownum').textContent.trim(), '1', 'HC-03: delete resets the virtual window to the first page')
+  assert.ok(Math.abs(offHost.querySelector('.ap-grid-wrap').scrollTop) < 1, 'HC-03: delete resets scrollTop')
+  assert.equal(await gotoPrefill(), '1', 'HC-03: goto prefill is 1 after delete instead of a stale local row')
+  await editCellAt(0, 0, '42')
+  const afterDeleteEdit = cellLog.find((entry) => entry.value === '42')
+  assert.ok(afterDeleteEdit && afterDeleteEdit.row === 0, 'HC-03: after delete the next edit targets global row 1')
+
+  // HC-03: inserting at a non-zero offset also clears selection and resets.
+  await gotoCase(1000)
+  const insertCell = cellAt(200, 0)
+  await act(async () => {
+    insertCell.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    await offWait(40)
+  })
+  menu = offHost.querySelector('.ap-var-menu')
+  const insertItem = [...menu.querySelectorAll('button')].find((node) => node.textContent.trim() === '在第 1000 行前插入个案')
+  await offClick(insertItem, 160)
+  assert.equal(caseLog.at(-1).action, 'insert', 'insert reached the host')
+  assert.equal(caseLog.at(-1).row, 999, 'insert targets global row 1000')
+  assert.equal(rowsLog.at(-1).offset, 0, 'reload after insert returns to offset 0')
+  assert.equal(selectedCount(), 0, 'HC-03: insert clears the selection')
+  assert.equal(offHost.querySelector('.ap-grid tbody td.ap-rownum').textContent.trim(), '1', 'HC-03: insert resets the virtual window to the first page')
+  assert.ok(Math.abs(offHost.querySelector('.ap-grid-wrap').scrollTop) < 1, 'HC-03: insert resets scrollTop')
+  assert.equal(await gotoPrefill(), '1', 'HC-03: goto prefill is 1 after insert')
+
+  // HC-03: clearing a cell from the context menu resets the page and selection.
+  await gotoCase(1000)
+  const clearCell = cellAt(200, 0)
+  await act(async () => {
+    clearCell.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, clientX: 120, clientY: 120 }))
+    await offWait(40)
+  })
+  menu = offHost.querySelector('.ap-var-menu')
+  const clearItem = [...menu.querySelectorAll('button')].find((node) => node.textContent.trim() === '清空这个格子')
+  await offClick(clearItem, 160)
+  const clearWrite = cellLog.at(-1)
+  assert.equal(clearWrite.row, 999, 'context clear targets global row 1000')
+  assert.equal(clearWrite.variable, 'score', 'context clear targets the cell variable')
+  assert.equal(clearWrite.value, '', 'context clear sends an empty value')
+  assert.equal(rowsLog.at(-1).offset, 0, 'context clear reloads from offset 0')
+  assert.equal(selectedCount(), 0, 'HC-03: context clear clears the selection')
+  assert.equal(offHost.querySelector('.ap-grid tbody td.ap-rownum').textContent.trim(), '1', 'HC-03: context clear resets the virtual window')
+  assert.ok(Math.abs(offHost.querySelector('.ap-grid-wrap').scrollTop) < 1, 'HC-03: context clear resets scrollTop')
+  assert.equal(await gotoPrefill(), '1', 'HC-03: goto prefill is 1 after context clear')
+
+  // HC-03: the heartbeat's dataMoved refresh also resets page and selection.
+  await gotoCase(1000)
+  assert.ok(cellAt(200, 0) && cellAt(200, 0).classList.contains('ap-sel'), 'goto selects the row before the heartbeat refresh')
+  offsetState.signal = { id: panelId, items: 5 }
+  offsetState.dataset.sourcePath = '/tmp/offset-refreshed.sav'
+  await act(async () => { await offWait(3200) })
+  assert.equal(rowsLog.at(-1).offset, 0, 'heartbeat dataMoved reloads from offset 0')
+  assert.equal(selectedCount(), 0, 'HC-03: heartbeat refresh clears the selection')
+  assert.equal(offHost.querySelector('.ap-grid tbody td.ap-rownum').textContent.trim(), '1', 'HC-03: heartbeat refresh resets the virtual window')
+  assert.ok(Math.abs(offHost.querySelector('.ap-grid-wrap').scrollTop) < 1, 'HC-03: heartbeat refresh resets scrollTop')
+  assert.equal(await gotoPrefill(), '1', 'HC-03: goto prefill is 1 after heartbeat refresh')
+
+  // HC-03: extending paste (past the last case) resets page and selection.
+  await gotoCase(2000)
+  assert.ok(cellAt(200, 0) && cellAt(200, 0).classList.contains('ap-sel'), 'goto selects the last global case')
+  clipboardRead = '7' + newline + '8'
+  await pressGridKey('v')
+  await act(async () => { await offWait(160) })
+  const extendPaste = pasteLog.at(-1)
+  assert.equal(extendPaste.extend, true, 'paste past the last case asks to extend')
+  assert.equal(extendPaste.cells[0].row, 1999, 'extending paste starts at global row 2000')
+  assert.equal(rowsLog.at(-1).offset, 0, 'extending paste reloads from offset 0')
+  assert.equal(selectedCount(), 0, 'HC-03: extending paste clears the selection')
+  assert.equal(offHost.querySelector('.ap-grid tbody td.ap-rownum').textContent.trim(), '1', 'HC-03: extending paste resets the virtual window')
+  assert.ok(Math.abs(offHost.querySelector('.ap-grid-wrap').scrollTop) < 1, 'HC-03: extending paste resets scrollTop')
+
+  // HC2-01: an open cell editor on a non-zero offset page must not survive a
+  // heartbeat dataMoved refresh that resets the page to offset 0.
+  const scrollLocalRowIntoView = async (offset, localRow) => {
+    const wrap = offHost.querySelector('.ap-grid-wrap')
+    wrap.scrollTop = (offset + localRow) * 22
+    await act(async () => {
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await offWait(60)
+    })
+  }
+  await gotoCase(1000)
+  await scrollLocalRowIntoView(799, 10)
+  assert.equal(rowNumberAt(10, 0), '810', 'the scrolled local row is global case 810')
+  const staleEditCell = cellAt(10, 0)
+  assert.ok(staleEditCell, 'the scrolled cell is rendered')
+  await act(async () => {
+    staleEditCell.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+    await offWait(40)
+  })
+  const staleEditor = offHost.querySelector('.ap-grid .ap-cell-input')
+  assert.ok(staleEditor, 'cell editor opens on the offset page')
+  setInputValue(staleEditor, '9999')
+  const cellCountBeforeStale = cellLog.length
+  offsetState.signal = { id: panelId, items: 6 }
+  offsetState.dataset.sourcePath = '/tmp/offset-edit-refreshed.sav'
+  await act(async () => { await offWait(3200) })
+  assert.equal(rowsLog.at(-1).offset, 0, 'heartbeat dataMoved resets the page while a cell editor is open')
+  assert.equal(offHost.querySelector('.ap-grid .ap-cell-input'), null, 'HC2-01: the stale cell editor closes on page reset')
+  assert.equal(selectedCount(), 0, 'HC2-01: page reset leaves no selected cell behind')
+  assert.equal(allRows[10][0], 11, 'HC2-01: first-page row 11 keeps its value')
+  assert.equal(allRows[809][0], 810, 'HC2-01: original case 810 keeps its value')
+  await act(async () => {
+    staleEditor.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    staleEditor.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }))
+    await offWait(120)
+  })
+  assert.equal(cellLog.length, cellCountBeforeStale, 'HC2-01: a stale editor commit sends no /api/cell write')
+  assert.ok(cellLog.every((entry) => entry.value !== '9999'), 'HC2-01: the stale value never reaches the host')
+
+  // HC2-01: a spare-cell new-variable fill is likewise discarded when an
+  // external write refresh resets the page from offset 799 to offset 0.
+  await gotoCase(1000)
+  await scrollLocalRowIntoView(799, 10)
+  const staleSpareRow = cellAt(10, 0)?.closest('tr')
+  const staleSpareCell = staleSpareRow?.querySelector('td.ap-spare')
+  assert.ok(staleSpareCell, 'the spare cell on local row 10 is rendered')
+  await act(async () => {
+    staleSpareCell.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+    await offWait(40)
+  })
+  const staleSpareInput = offHost.querySelector('.ap-grid .ap-cell-input')
+  assert.ok(staleSpareInput, 'the spare-cell editor opens on the offset page')
+  setInputValue(staleSpareInput, '555')
+  const variableCountBeforeStale = variableLog.length
+  const cellCountBeforeSpare = cellLog.length
+  offsetState.signal = { id: panelId, items: 7 }
+  offsetState.revision += 1
+  offsetState.lastWriter = 'other-window'
+  await act(async () => { await offWait(3200) })
+  assert.equal(rowsLog.at(-1).offset, 0, 'foreign write refresh resets the page while a spare-cell editor is open')
+  assert.equal(offHost.querySelector('.ap-grid .ap-cell-input'), null, 'HC2-01: the stale spare editor closes on page reset')
+  assert.equal(rowsLog.at(-1).limit >= 500, true, 'the foreign write refresh reloads the grid')
+  assert.equal(allRows[10][0], 11, 'HC2-01: spare editor does not overwrite first-page row 11')
+  assert.equal(allRows[809][0], 810, 'HC2-01: spare editor does not overwrite original case 810')
+  await act(async () => {
+    staleSpareInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    staleSpareInput.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }))
+    await offWait(120)
+  })
+  assert.equal(variableLog.length, variableCountBeforeStale, 'HC2-01: a stale spare fill does not add a variable')
+  assert.equal(cellLog.length, cellCountBeforeSpare, 'HC2-01: a stale spare fill sends no /api/cell write')
+  assert.ok(cellLog.every((entry) => entry.value !== '555'), 'HC2-01: the stale spare value never reaches the host')
+
+  // Normal first-page flow still edits the row as case 1.
+  assert.equal(rowNumberAt(0, 0), '1', 'the first page still starts at case 1')
+  await editCellAt(0, 0, '99')
+  const finalEdit = cellLog.find((entry) => entry.value === '99')
+  assert.ok(finalEdit && finalEdit.row === 0, 'first-page edit still targets global row 1')
+
+  await act(async () => { offRoot.unmount() })
+  offHost.remove()
+  if (savedClipboard) Object.defineProperty(window.navigator, 'clipboard', savedClipboard)
+  else delete window.navigator.clipboard
+  window.fetch = savedWindowFetch
+  globalThis.fetch = savedGlobalFetch
+  console.log('ok  row operations, jumps and page resets keep the global case, selection and virtual window in sync')
+}
+
+// HC2-01: switching documents while a cell editor or spare-cell editor is open
+// must discard that local-row edit state instead of carrying it into the next
+// dataset.
+{
+  const savedWindowFetch = window.fetch
+  const savedGlobalFetch = globalThis.fetch
+  const docA = 'session-doc-a'
+  const docB = 'session-doc-b'
+  const rowsByDoc = {
+    [docA]: Array.from({ length: 2000 }, (unused, index) => [index + 1, 'a' + (index + 1)]),
+    [docB]: [[7, 'b7'], [8, 'b8']],
+  }
+  const stateByDoc = {
+    [docA]: {
+      id: docA, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+      dataset: {
+        sourcePath: '/tmp/doc-a.sav', name: 'a.sav', caseCount: 2000, dirty: false,
+        variables: [
+          { name: 'score', label: '得分', type: 'numeric', measure: 'scale' },
+          { name: 'note', label: '', type: 'string' },
+        ],
+      },
+      items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+      mrSets: [], importNotes: [], history: { undo: 0, redo: 0 },
+      settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+      signal: { id: docA, items: 0 }, revision: 1, lastWriter: null,
+    },
+    [docB]: {
+      id: docB, version: '1.2.3', engine: { source: 'bundled', bin: '/tmp/pspp', bundled: true },
+      dataset: {
+        sourcePath: '/tmp/doc-b.sav', name: 'b.sav', caseCount: 2, dirty: false,
+        variables: [
+          { name: 'score', label: '得分', type: 'numeric', measure: 'scale' },
+          { name: 'note', label: '', type: 'string' },
+        ],
+      },
+      items: [], locale: 'zh', splitBy: [], weightBy: null, filterBy: null, selectIf: null,
+      mrSets: [], importNotes: [], history: { undo: 0, redo: 0 },
+      settings: { tableStyle: 'three-line', maxRows: 200000 }, tableStyle: 'three-line',
+      signal: { id: docB, items: 0 }, revision: 1, lastWriter: null,
+    },
+  }
+  const stateSnap = (id) => {
+    const current = stateByDoc[id]
+    return { ...current, dataset: { ...current.dataset, variables: [...current.dataset.variables] } }
+  }
+  const cellLog = []
+  const variableLog = []
+  const rowsLog = []
+  const switchAnswer = (value) => ({ ok: true, status: 200, text: async () => JSON.stringify(value) })
+  window.fetch = async (url, options) => {
+    const target = String(url)
+    const body = options && options.body ? JSON.parse(String(options.body)) : null
+    const parsed = new URL(target, 'http://127.0.0.1/')
+    const action = parsed.pathname.split('/api/')[1] || ''
+    const sid = parsed.searchParams.get('sessionId') || (body && body.sessionId) || ''
+    if (action === 'workspaces') {
+      return switchAnswer({ ok: true, result: { workspaces: [
+        { docId: docA, name: 'a.sav', caseCount: 2000, dirty: false },
+        { docId: docB, name: 'b.sav', caseCount: 2, dirty: false },
+      ] } })
+    }
+    if (action === 'heartbeat') return switchAnswer({ ok: true, signal: stateByDoc[sid]?.signal })
+    if (action === 'rows') {
+      const offset = Number(body.offset) || 0
+      const limit = Number(body.limit) || 500
+      rowsLog.push({ ...body, sessionId: sid })
+      const rows = rowsByDoc[sid] || []
+      return switchAnswer({ ok: true, page: { rows: rows.slice(offset, offset + limit).map((row) => [...row]), total: rows.length, offset } })
+    }
+    if (action === 'cell') {
+      cellLog.push({ ...body, sessionId: sid })
+      const current = stateByDoc[sid]
+      const rows = rowsByDoc[sid] || []
+      const column = current ? current.dataset.variables.findIndex((entry) => entry.name === body.variable) : -1
+      if (rows[body.row] && column >= 0) rows[body.row][column] = body.value
+      if (current) { current.revision += 1; current.lastWriter = body.writer }
+      return switchAnswer({ ok: true, state: sid ? stateSnap(sid) : {}, result: { value: body.value } })
+    }
+    if (action === 'variable') {
+      variableLog.push({ ...body, sessionId: sid })
+      const current = stateByDoc[sid]
+      if (current && body.action === 'add') {
+        current.dataset.variables = [...current.dataset.variables, {
+          name: body.spec.name, label: '', type: body.spec.type, width: body.spec.width, decimals: body.spec.decimals,
+        }]
+      }
+      if (current) { current.revision += 1; current.lastWriter = body.writer }
+      return switchAnswer({ ok: true, state: sid ? stateSnap(sid) : {} })
+    }
+    if (action === 'state' || action === 'active') return switchAnswer({ ok: true, state: sid ? stateSnap(sid) : {} })
+    return switchAnswer({ ok: true, state: sid ? stateSnap(sid) : {} })
+  }
+  globalThis.fetch = window.fetch
+  const switchWait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const setSwitchInput = (input, value) => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value)
+  }
+  const host = window.document.createElement('div')
+  window.document.body.appendChild(host)
+  const root = createRoot(host)
+  await act(async () => {
+    root.render(React.createElement(registered.main[0].component))
+    await switchWait(300)
+  })
+  const switchClick = async (node, wait = 80) => {
+    assert.ok(node, 'switch click target exists')
+    await act(async () => {
+      node.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
+      await switchWait(wait)
+    })
+  }
+  const switchCellAt = (localRow, column) => host.querySelector('.ap-grid td[data-row="' + localRow + '"][data-column="' + column + '"]')
+  const switchRowNumberAt = (localRow, column) => {
+    const cell = switchCellAt(localRow, column)
+    return cell ? cell.closest('tr').querySelector('.ap-rownum').textContent.trim() : null
+  }
+  const switchGotoCase = async (number) => {
+    const editButton = [...host.querySelectorAll('.ap-menu-button')].find((node) => node.textContent.trim() === '编辑')
+    await switchClick(editButton, 30)
+    const pop = host.querySelector('.ap-menu-pop')
+    const gotoItem = [...pop.querySelectorAll('button')].find((node) => node.textContent.trim() === '转到个案…')
+    await switchClick(gotoItem, 30)
+    const modal = host.querySelector('.ap-modal')
+    assert.ok(modal, 'goto dialog opens in the switched document')
+    const input = modal.querySelector('input')
+    setSwitchInput(input, String(number))
+    await act(async () => {
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+      await switchWait(20)
+    })
+    const go = [...modal.querySelectorAll('button')].find((node) => node.textContent.trim() === '跳转')
+    await switchClick(go, 160)
+  }
+  const switchScrollLocalRow = async (offset, localRow) => {
+    const wrap = host.querySelector('.ap-grid-wrap')
+    wrap.scrollTop = (offset + localRow) * 22
+    await act(async () => {
+      wrap.dispatchEvent(new window.Event('scroll', { bubbles: true }))
+      await switchWait(60)
+    })
+  }
+  const docTitle = (name) => [...host.querySelectorAll('.ap-doctab-title')].find((node) => node.textContent.includes(name))
+  assert.deepEqual([...host.querySelectorAll('.ap-doctab-title')].map((node) => node.textContent.trim()), ['a.sav', 'b.sav'], 'both documents are listed')
+  for (let tries = 0; tries < 20 && switchRowNumberAt(0, 0) === null; tries += 1) {
+    await act(async () => { await switchWait(100) })
+  }
+  assert.equal(switchRowNumberAt(0, 0), '1', 'the first document starts at case 1; rows=' + rowsLog.length + ' cells=' + cellLog.length + ' text=' + host.textContent.replace(/\s+/g, ' ').slice(0, 300))
+  await switchGotoCase(1000)
+  await switchScrollLocalRow(799, 10)
+  assert.equal(switchRowNumberAt(10, 0), '810', 'local row 10 on the offset page is case 810')
+  const staleCell = switchCellAt(10, 0)
+  await act(async () => {
+    staleCell.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+    await switchWait(40)
+  })
+  const staleEditor = host.querySelector('.ap-grid .ap-cell-input')
+  assert.ok(staleEditor, 'a cell editor opens in document A before switching')
+  setSwitchInput(staleEditor, '7777')
+  const cellCountBeforeSwitch = cellLog.length
+  await switchClick(docTitle('b.sav'), 250)
+  assert.equal(host.querySelector('.ap-active .ap-doctab-title')?.textContent.includes('b.sav'), true, 'document B becomes active')
+  assert.equal(host.querySelector('.ap-grid .ap-cell-input'), null, 'HC2-01: switching documents closes the cell editor')
+  assert.equal(switchCellAt(0, 0)?.textContent.trim(), '7', 'document B rows are shown')
+  assert.equal(rowsLog.at(-1).sessionId, docB, 'switching documents reloads document B rows')
+  await act(async () => {
+    staleEditor.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    staleEditor.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }))
+    await switchWait(120)
+  })
+  assert.equal(cellLog.length, cellCountBeforeSwitch, 'HC2-01: switching documents sends no stale /api/cell write')
+  assert.ok(cellLog.every((entry) => entry.value !== '7777'), 'HC2-01: stale edit value never reaches document A')
+
+  // The same cleanup covers an open spare-cell new-variable fill.
+  await switchClick(docTitle('a.sav'), 250)
+  await switchGotoCase(1000)
+  await switchScrollLocalRow(799, 10)
+  const staleSpareRow = switchCellAt(10, 0)?.closest('tr')
+  const staleSpareCell = staleSpareRow?.querySelector('td.ap-spare')
+  await act(async () => {
+    staleSpareCell.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true }))
+    await switchWait(40)
+  })
+  const staleSpareInput = host.querySelector('.ap-grid .ap-cell-input')
+  assert.ok(staleSpareInput, 'a spare-cell editor opens in document A before switching')
+  setSwitchInput(staleSpareInput, '888')
+  const variableCountBeforeSwitch = variableLog.length
+  const cellCountBeforeSpareSwitch = cellLog.length
+  await switchClick(docTitle('b.sav'), 250)
+  assert.equal(host.querySelector('.ap-grid .ap-cell-input'), null, 'HC2-01: switching documents closes the spare-cell editor')
+  await act(async () => {
+    staleSpareInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    staleSpareInput.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }))
+    await switchWait(120)
+  })
+  assert.equal(variableLog.length, variableCountBeforeSwitch, 'HC2-01: switching documents sends no stale variable add')
+  assert.equal(cellLog.length, cellCountBeforeSpareSwitch, 'HC2-01: switching documents sends no stale spare-cell write')
+  assert.ok(cellLog.every((entry) => entry.value !== '888'), 'HC2-01: stale spare value never reaches the host')
+  await act(async () => { root.unmount() })
+  host.remove()
+  window.fetch = savedWindowFetch
+  globalThis.fetch = savedGlobalFetch
+  console.log('ok  switching documents discards open cell and spare-cell editors without stale writes')
 }
 
 // CSS and dictionary guards for the fixes jsdom cannot compute (color-mix,
