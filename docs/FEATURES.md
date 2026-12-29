@@ -1,6 +1,6 @@
 # dsh-analytics-pspp 功能说明
 
-> 版本 1.2.3 · 引擎 GNU PSPP 2.1.3 · 更新记录见 [GitHub Releases](https://github.com/qzhengpyuan/dsh-analytics/releases)
+> 版本 1.3.0 · 引擎 GNU PSPP 2.1.3 · 更新记录见 [GitHub Releases](https://github.com/qzhengpyuan/dsh-analytics/releases)
 > 这是一个把 SPSS 风格的数据分析工作台装进 DeepSeek Harness（DSH）侧边栏的插件：
 > **界面自己画，统计计算全部交给内置的 PSPP 引擎**，同时把同一份数据暴露成 48 个 agent 工具，让模型能在对话里直接分析、转换、画图。这些工具不再是「装了插件就有」，而是挂在插件自带的「统计分析」Agent 预设里（见 §9）。
 
@@ -604,7 +604,7 @@ PSPP 的变量名只能用 ASCII、最长 64 字符且不能重复，而电子�
 
 ## 12.3 性能基线与会话内存（0.23.28）
 
-历史基线快照（2026-11-14，Fedora 44 x86-64、32 GB 内存；未在 1.2.3 重测）：
+历史基线快照（2026-11-14，Fedora 44 x86-64、32 GB 内存；未在 1.3.0 重测）：
 
 | 场景 | 时间 | 结果 |
 | --- | --- | --- |

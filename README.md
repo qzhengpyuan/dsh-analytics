@@ -31,7 +31,7 @@ PSPP 作为 DeepSeek Harness 插件自带引擎的统计分析工作台：**不�
 
 ## 安装
 
-Release 的插件包按平台命名 `dsh-analytics-pspp-<版本>-<平台>.tgz`，每个包只带本平台的引擎（本轮实测 `linux-x64` 压缩 10.6 MB / 解压 26.2 MB）。**当前发布的 `v1.2.3` 只挂了 `linux-x64` 资产与 `SHA256SUMS`**；其余平台没有 Release 平台包：`win32-x64` 用 npm 包 `dsh-analytics-pspp@1.2.3`（内含 `linux-x64` 与 `win32-x64` 两套引擎，见下）；`linux-arm64`、`darwin-arm64`、`darwin-x64` 用 `npm run pack:portable` 打通用包、装完再 `npm run engine:fetch` 取本机平台引擎（`engine-v1` Release 里有五平台引擎包），或在对应平台工作区把 `engine/<平台>-<架构>/` 备齐后 `npm run pack` 自己打一份。`win32-x64` 同样可以走 portable + `engine:fetch` 或本平台 `npm run pack`。仓库工作区可同时放多个平台的 `engine/<平台>-<架构>/`，`npm run pack` 只打当前平台。一条命令装（0.27.0 起，当前只对 `linux-x64` 可用）：
+Release 的插件包按平台命名 `dsh-analytics-pspp-<版本>-<平台>.tgz`，每个包只带本平台的引擎（本轮实测 `linux-x64` 压缩 10.6 MB / 解压 26.2 MB）。**当前发布的 `v1.3.0` 只挂了 `linux-x64` 资产与 `SHA256SUMS`**；其余平台没有 Release 平台包：`win32-x64` 用 npm 包 `dsh-analytics-pspp@1.3.0`（内含 `linux-x64` 与 `win32-x64` 两套引擎，见下）；`linux-arm64`、`darwin-arm64`、`darwin-x64` 用 `npm run pack:portable` 打通用包、装完再 `npm run engine:fetch` 取本机平台引擎（`engine-v1` Release 里有五平台引擎包），或在对应平台工作区把 `engine/<平台>-<架构>/` 备齐后 `npm run pack` 自己打一份。`win32-x64` 同样可以走 portable + `engine:fetch` 或本平台 `npm run pack`。仓库工作区可同时放多个平台的 `engine/<平台>-<架构>/`，`npm run pack` 只打当前平台。一条命令装（0.27.0 起，当前只对 `linux-x64` 可用）：
 
 ```bash
 git clone https://github.com/qzhengpyuan/dsh-analytics.git && cd dsh-analytics
@@ -43,7 +43,7 @@ node scripts/install.mjs web --apply    # 真的装：装进 profile + 把 dsh-a
 - 仓库已公开（2026-11-18 起），一条命令安装不再需要 token；脚本仍会在有 `GITHUB_TOKEN` / `$DSH_HOME/.credentials.yaml`（默认 `~/.dsh/.credentials.yaml`）的 `refs.GITHUB_TOKEN` 时带上它（撞上 GitHub 的匿名限流时更稳）。
 - 走代理时加 `NODE_USE_ENV_PROXY=1`（Node 的 `fetch` 默认不读 `https_proxy`）。
 - 想手动装：`dsh plugin --profile <profile> add file:<tgz>`，再把 `"dsh-analytics-pspp"` 加进 `$DSH_HOME/profiles/<profile>/package.json`（默认 `~/.dsh/profiles/<profile>/package.json`）的 `dsh.profile.bundles`。
-- 已发布到 npm（0.122.2 起，包名 `dsh-analytics-pspp`）：npm 包**不是** Release 单平台包的同字节副本——`dsh-analytics-pspp@1.2.3` 同时带 `engine/linux-x64/` 与 `engine/win32-x64/` 两套引擎（解包约 82 MB、183 个文件），Release 的 `-linux-x64` 包只带一套（解压约 26 MB）。所以 `linux-x64` / `win32-x64` 可用 `npm pack dsh-analytics-pspp@<版本>` 代替从 Release 下载；`linux-arm64`、`darwin-arm64`、`darwin-x64` 装 npm 包后没有对应引擎，仍需 `npm run engine:fetch` 或自行构建。安装仍走上面的步骤（`scripts/install.mjs` 或 `dsh plugin add file:<tgz>`）。`dsh-analytics` 这个名字在 npm 上已被别的包占用（0.4.0），所以包名带了 `-pspp` 后缀。
+- 已发布到 npm（0.122.2 起，包名 `dsh-analytics-pspp`）：npm 包**不是** Release 单平台包的同字节副本——`dsh-analytics-pspp@1.3.0` 同时带 `engine/linux-x64/` 与 `engine/win32-x64/` 两套引擎（解包约 82 MB、194 个文件），Release 的 `-linux-x64` 包只带一套（解压约 26 MB）。所以 `linux-x64` / `win32-x64` 可用 `npm pack dsh-analytics-pspp@<版本>` 代替从 Release 下载；`linux-arm64`、`darwin-arm64`、`darwin-x64` 装 npm 包后没有对应引擎，仍需 `npm run engine:fetch` 或自行构建。安装仍走上面的步骤（`scripts/install.mjs` 或 `dsh plugin add file:<tgz>`）。`dsh-analytics` 这个名字在 npm 上已被别的包占用（0.4.0），所以包名带了 `-pspp` 后缀。
 
 `linux-x64` 与 `win32-x64` 是实测平台（当前 Release 只挂 `linux-x64` 平台包，`win32-x64` 用 npm 包或 portable + `engine:fetch`）；`linux-arm64`、`darwin-arm64`、`darwin-x64` 的引擎在 `engine-v1` 里有 CI 产物，但**没有真机验证**。细节与检查清单见 [docs/install.md](docs/install.md)。
 
@@ -157,7 +157,7 @@ PSPP 2.1.3 的语法差异：`REGRESSION /STATISTICS=TOL`（含 `ALL`）会报�
 
 `registerTools: false`（默认）时工具只由预设半 `dsh-analytics-pspp/tools` 提供，也就是只出现在选了「统计分析」预设的会话里。它会被记进启动日志：`[dsh-analytics] <版本> routes ready (registerTools=false)`。
 
-## 性能与规模（历史基线快照：2026-11-14，Fedora 44 x86-64 / 32 GB 内存；未在 1.2.3 重测）
+## 性能与规模（历史基线快照：2026-11-14，Fedora 44 x86-64 / 32 GB 内存；未在 1.3.0 重测）
 
 | 场景 | 时间 | 备注 |
 | --- | --- | --- |
@@ -219,7 +219,7 @@ npm run pack:portable        # 打不带引擎的 portable tgz（装完跑 npm r
 
 面板的 `client.js` 由宿主从磁盘读取，改完**刷新页面**就是新的；后端的版本号读的是每次现读的 `package.json`（0.23.8 起不再用模块缓存的 JSON），所以 `plugin.version` 变化等于后端模块真的换过。
 
-判断跑的是哪一版：面板状态栏右下角显示 `v1.2.3` 这样的版本号，`pspp_status` 的返回里也有 `plugin.version`；两者都对得上才说明新代码真的在跑。宿主日志里每次装载会打一行 `[dsh-analytics] <版本> routes ready`。
+判断跑的是哪一版：面板状态栏右下角显示 `v1.3.0` 这样的版本号，`pspp_status` 的返回里也有 `plugin.version`；两者都对得上才说明新代码真的在跑。宿主日志里每次装载会打一行 `[dsh-analytics] <版本> routes ready`。
 
 还想在跑着的应用里看改动时，用它的 `dev`：
 

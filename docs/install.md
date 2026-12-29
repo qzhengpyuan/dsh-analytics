@@ -9,7 +9,7 @@
 | DeepSeek Harness | >= 0.2.2-rc.1 < 0.5.0 | 是 | 提供 Loader / 插件运行时 / Web GUI 与官方右侧栏 |
 | 官方右侧栏 | DSH 0.2.2-rc.1 起内置 | 是 | 插件通过 `ctx.sidebarRightTabs` 注册页签与文件资源，不再依赖 `dsh-better-sidebar` |
 | Node.js | ≥ 20（`engines.node`；CI 实测 22、24；本机 24.x） | 是 | host 半只用内置模块；client 半 `require('react')` 由 DSH 提供 |
-| 平台 | Linux x64 · Windows x64（实测）；Linux arm64 · macOS arm64/x64（未验证构建） | 是 | Release 的插件平台包 `dsh-analytics-pspp-<版本>-<平台>.tgz` 每个只带对应平台的 `engine/<平台>/`，**当前 `v1.2.3` 只发布了 `linux-x64` 平台包**；`win32-x64` 用 npm 包（含 `linux-x64`+`win32-x64` 两套引擎）或 portable + `npm run engine:fetch`，其余平台用 portable + `npm run engine:fetch`（从 `engine-v1` 拉 `engine-<platform>.tgz`）或按「引擎重建」自己编 |
+| 平台 | Linux x64 · Windows x64（实测）；Linux arm64 · macOS arm64/x64（未验证构建） | 是 | Release 的插件平台包 `dsh-analytics-pspp-<版本>-<平台>.tgz` 每个只带对应平台的 `engine/<平台>/`，**当前 `v1.3.0` 只发布了 `linux-x64` 平台包**；`win32-x64` 用 npm 包（含 `linux-x64`+`win32-x64` 两套引擎）或 portable + `npm run engine:fetch`，其余平台用 portable + `npm run engine:fetch`（从 `engine-v1` 拉 `engine-<platform>.tgz`）或按「引擎重建」自己编 |
 | glibc | ≥ 2.28 | 是 | 引擎在 AlmaLinux 8（glibc 2.28）上编译，见「引擎重建」 |
 | 磁盘 | 约 26 MB（linux-x64 实测） | 是 | `engine/linux-x64/` + 插件代码；本轮实测自带引擎包压缩 10.6 MB、解压/安装后 26.2 MB；portable 包压缩 0.7 MB、安装后约 2.4 MB，装完再取引擎 |
 | 系统 PSPP | — | **否** | 插件优先用包内 `engine/<平台>-<架构>/bin/pspp` |
@@ -18,7 +18,7 @@ npm 依赖：**无运行时 npm 依赖**，也没有 peerDependencies。
 
 ## 从 npm 取包（0.122.2 起）
 
-包名 `dsh-analytics-pspp`。npm 包**不是** Release 单平台包的副本：`dsh-analytics-pspp@1.2.3` 同时带 `engine/linux-x64/` 与 `engine/win32-x64/` 两套引擎（解包约 82 MB、183 个文件），而 Release 的 `-linux-x64` 包只带一套（解压约 26 MB）。所以 `linux-x64` / `win32-x64` 可以：
+包名 `dsh-analytics-pspp`。npm 包**不是** Release 单平台包的副本：`dsh-analytics-pspp@1.3.0` 同时带 `engine/linux-x64/` 与 `engine/win32-x64/` 两套引擎（解包约 82 MB、194 个文件），而 Release 的 `-linux-x64` 包只带一套（解压约 26 MB）。所以 `linux-x64` / `win32-x64` 可以：
 
 ```bash
 npm pack dsh-analytics-pspp@<版本> --registry=https://registry.npmjs.org
@@ -28,7 +28,7 @@ npm pack dsh-analytics-pspp@<版本> --registry=https://registry.npmjs.org
 
 ## 安装（从 Release 的 .tgz 手工装）
 
-Release 的插件包按平台命名 `dsh-analytics-pspp-<版本>-<平台>.tgz`（各自带对应平台的引擎；压缩后约 10–23 MB，本轮实测 `linux-x64` 为 10.6 MB）；**当前 `v1.2.3` 的 Release 只挂了 `linux-x64` 与 `SHA256SUMS`**，没有 `win32-x64` 等其它平台包，这些平台按上节 npm 包或 portable + `npm run engine:fetch` / 源码 `npm run pack` 处理。0.49.0 之前叫 `dsh-analytics-<版本>-<平台>.tgz`，0.31.5 及更早只有一个不带平台后缀的 `dsh-analytics-<版本>.tgz`：
+Release 的插件包按平台命名 `dsh-analytics-pspp-<版本>-<平台>.tgz`（各自带对应平台的引擎；压缩后约 10–23 MB，本轮实测 `linux-x64` 为 10.6 MB）；**当前 `v1.3.0` 的 Release 只挂了 `linux-x64` 与 `SHA256SUMS`**，没有 `win32-x64` 等其它平台包，这些平台按上节 npm 包或 portable + `npm run engine:fetch` / 源码 `npm run pack` 处理。0.49.0 之前叫 `dsh-analytics-<版本>-<平台>.tgz`，0.31.5 及更早只有一个不带平台后缀的 `dsh-analytics-<版本>.tgz`：
 
 ```bash
 # 1. 下载：到 Releases 页拿 dsh-analytics-pspp-<版本>-<平台>.tgz（插件 Release 是 v<版本>，别选 engine-v*）
@@ -101,7 +101,7 @@ npm run pack            # → dsh-analytics-pspp-<版本>-<平台>.tgz（自带�
 npm run pack:portable   # → dsh-analytics-pspp-<版本>-portable.tgz（不含引擎；实测压缩 0.7 MB / 解压约 2.4 MB）
 ```
 
-- **自带引擎版**：解包即用，只带当前构建平台的引擎（`engine/<平台>/`），不能跨平台；`linux-x64` 实测压缩 10.6 MB、解包 26.2 MB。Release 当前只挂了 `v1.2.3` 的 `linux-x64` 平台包；其它平台在对应机器上 `npm run pack` 打出（压缩后约 9–23 MB），或走 npm 包（`linux-x64`+`win32-x64`）与 portable + `npm run engine:fetch`。
+- **自带引擎版**：解包即用，只带当前构建平台的引擎（`engine/<平台>/`），不能跨平台；`linux-x64` 实测压缩 10.6 MB、解包 26.2 MB。Release 当前只挂了 `v1.3.0` 的 `linux-x64` 平台包；其它平台在对应机器上 `npm run pack` 打出（压缩后约 9–23 MB），或走 npm 包（`linux-x64`+`win32-x64`）与 portable + `npm run engine:fetch`。
 - **通用版**：不含引擎；装完在插件目录跑一次 `npm run engine:fetch` 取回本机平台的 `engine-<平台>.tgz`（各平台约 9–23 MB，见 Releases）。仓库已公开，匿名即可；有 `GITHUB_TOKEN` 或 `$DSH_HOME/.credentials.yaml`（默认 `~/.dsh/.credentials.yaml`）里的 `refs.GITHUB_TOKEN` 时脚本会自动带上。
 
 安装（两种包一样，用一个空目录当宿主）：
